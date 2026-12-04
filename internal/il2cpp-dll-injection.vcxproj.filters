@@ -1,0 +1,305 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <ClCompile Include="src\bootstrap\dllmain.cpp" />
+    <ClCompile Include="src\core\logging\helpers.cpp" />
+    <ClCompile Include="src\core\il2cpp\il2cpp-init.cpp" />
+    <ClCompile Include="src\core\il2cpp\pch-il2cpp.cpp" />
+    <ClCompile Include="src\core\il2cpp\Il2CppContainers.cpp" />
+    <ClCompile Include="src\platform\dx11\Dx11.cpp" />
+    <ClCompile Include="src\core\ipc\IpcBridge.cpp" />
+    <ClCompile Include="src\core\ipc\IpcFraming.cpp" />
+    <ClCompile Include="src\core\ipc\IpcJson.cpp" />
+    <ClCompile Include="src\core\ipc\IpcMessages.cpp" />
+    <ClCompile Include="src\gui\CamState.cpp" />
+    <ClCompile Include="src\gui\MinimapNav.cpp" />
+    <ClCompile Include="src\gui\tabs\CameraTAB.cpp" />
+    <ClCompile Include="src\gui\tabs\WorldTAB.cpp" />
+    <ClCompile Include="src\gui\tabs\PlayerTAB.cpp" />
+    <ClCompile Include="src\gui\tabs\TestTAB.cpp" />
+    <ClCompile Include="src\features\movement\dodge\ChatToast.cpp" />
+    <ClCompile Include="src\features\movement\dodge\XDodge.cpp" />
+    <ClCompile Include="src\features\movement\dodge\DangerPlanner.cpp" />
+    <ClCompile Include="src\features\movement\dodge\RolloutDodge.cpp" />
+    <ClCompile Include="src\features\movement\dodge\GridThreatIndex.cpp" />
+    <ClCompile Include="src\features\movement\dodge\QuadtreeThreatIndex.cpp" />
+    <ClCompile Include="src\features\movement\dodge\MovementRuntime.cpp" />
+    <ClCompile Include="src\features\movement\dodge\ProjectileCatalog.cpp" />
+    <ClCompile Include="src\features\movement\dodge\SteerInput.cpp" />
+    <ClCompile Include="src\features\movement\zdodge\ZDodge.cpp" />
+    <ClCompile Include="src\features\movement\zdodge\ZDodgePlanner.cpp" />
+    <ClCompile Include="src\features\movement\zdodge\ZDodgeSensors.cpp" />
+    <ClCompile Include="src\features\movement\zdodge\ZDodgeDebug.cpp" />
+    <ClCompile Include="src\features\movement\zdodge\ZDodgeTarget.cpp" />
+    <ClCompile Include="src\features\movement\repp\RePP.cpp" />
+    <ClCompile Include="src\features\movement\repp\ReppSensors.cpp" />
+    <ClCompile Include="src\features\movement\repp\ReppPlanner.cpp" />
+    <ClCompile Include="src\features\movement\repp\ReppField.cpp" />
+    <ClCompile Include="src\features\movement\repp\ReppCommit.cpp" />
+    <ClCompile Include="src\features\movement\repp\ReppDebug.cpp" />
+    <ClCompile Include="src\features\movement\pjdodge\PJDodge.cpp" />
+    <ClCompile Include="src\features\movement\pjdodge\PJDodgeCore.cpp" />
+    <ClCompile Include="src\features\movement\pjdodge\PJDodgeSensors.cpp" />
+    <ClCompile Include="src\features\movement\pjdodge\PJDodgeDebug.cpp" />
+    <ClCompile Include="src\features\movement\udodge\UDodgeSensors.cpp" />
+    <ClCompile Include="src\features\movement\udodge\UDodgeCore.cpp" />
+    <ClCompile Include="src\features\movement\spacetime\SpacetimeCore.cpp" />
+    <ClCompile Include="src\features\movement\udodge\UDodgeSolver.cpp" />
+    <ClCompile Include="src\features\movement\udodge\UDodgePathfinder.cpp" />
+    <ClCompile Include="src\features\movement\udodge\UDodgeWorker.cpp" />
+    <ClCompile Include="src\features\movement\udodge\UDodge.cpp" />
+    <ClCompile Include="src\features\movement\udodge\UDodgeDebug.cpp" />
+    <ClCompile Include="src\features\movement\sensors\TileSensor.cpp" />
+    <ClCompile Include="src\gui\tabs\CombatTab\CombatTAB.cpp" />
+    <ClCompile Include="src\features\combat\autoaim\ui\FeatAutoAim.cpp" />
+    <ClCompile Include="src\features\combat\autoaim\ui\FeatMagnetAim.cpp" />
+    <ClCompile Include="src\features\loot\BagLooter.cpp" />
+    <ClCompile Include="src\features\combat\autonexus\AutoNexus.cpp" />
+    <ClCompile Include="src\features\combat\enemytracker\EnemyTracker.cpp" />
+    <ClCompile Include="src\gui\tabs\VisualsTAB.cpp" />
+    <ClCompile Include="src\platform\hooks\DirectX.cpp" />
+    <ClCompile Include="src\platform\hooks\InitHooks.cpp" />
+    <ClCompile Include="src\platform\hooks\Il2CppHook.cpp" />
+    <ClCompile Include="src\features\movement\dodge\ProjectileTracking.cpp" />
+    <ClCompile Include="src\features\projectiles\ProjectileRuntimeReader.cpp" />
+    <ClCompile Include="src\features\projectiles\ProjectileStore.cpp" />
+    <ClCompile Include="src\features\projectiles\ProjectileTrajectory.cpp" />
+    <ClCompile Include="src\features\projectiles\ShotOrigin.cpp" />
+    <ClCompile Include="src\features\account\HwidCapture.cpp" />
+    <ClCompile Include="src\features\account\CharSelect.cpp" />
+    <ClCompile Include="src\features\account\CredentialCapture.cpp" />
+    <ClCompile Include="src\features\combat\autoaim\modes\AutoAim.cpp" />
+    <ClCompile Include="src\features\combat\autoaim\shoot\ShootRuntime.cpp" />
+    <ClCompile Include="src\features\combat\autoaim\shoot\AimHooks.cpp" />
+    <ClCompile Include="src\features\combat\autoaim\core\AimMath.cpp" />
+    <ClCompile Include="src\features\combat\autoaim\core\TargetSelector.cpp" />
+    <ClCompile Include="src\features\combat\autoaim\core\WeaponProfile.cpp" />
+    <ClCompile Include="src\features\combat\autoaim\modes\KillAura.cpp" />
+    <ClCompile Include="src\features\combat\autoaim\modes\AutoFire.cpp" />
+    <ClCompile Include="src\features\combat\autoaim\modes\AutoBreakWalls.cpp" />
+    <ClCompile Include="src\features\combat\autoability\AutoAbility.cpp" />
+    <ClCompile Include="src\game\actions\ItemUse.cpp" />
+    <ClCompile Include="src\game\symbols\GameClasses.cpp" />
+    <ClCompile Include="src\features\movement\dodge\AoeTracking.cpp" />
+    <ClCompile Include="src\features\visuals\skins\character\SkinChanger.cpp" />
+    <ClCompile Include="src\features\visuals\skins\SkinDatabase.cpp" />
+    <ClCompile Include="src\features\movement\speedhack\SpeedHack.cpp" />
+    <ClCompile Include="src\features\misc\FpsSetter.cpp" />
+    <ClCompile Include="src\features\combat\autoaim\shoot\ProjNoclip.cpp" />
+    <ClCompile Include="src\features\movement\noclip\Noclip.cpp" />
+    <ClCompile Include="src\features\movement\noclip\NoclipHook.cpp" />
+    <ClCompile Include="src\features\movement\collider\PlayerCollider.cpp" />
+    <ClCompile Include="src\features\control\FeatureState.cpp" />
+    <ClCompile Include="src\features\control\FeatureCommandRegistry.cpp" />
+    <ClCompile Include="src\features\visuals\CosmeticOverrides.cpp" />
+    <ClCompile Include="src\features\visuals\FloatingTextService.cpp" />
+    <ClCompile Include="src\features\runtime\FeatureRuntime.cpp" />
+    <ClCompile Include="vendor\minhook\hook.c" />
+    <ClCompile Include="vendor\minhook\buffer.c" />
+    <ClCompile Include="vendor\minhook\trampoline.c" />
+    <ClCompile Include="vendor\minhook\hde\hde64.c" />
+    <ClCompile Include="src\core\config\keybinds.cpp" />
+    <ClCompile Include="src\core\runtime\Il2CppResolver.cpp" />
+    <ClCompile Include="src\core\runtime\RuntimeOffsets.cpp" />
+    <ClCompile Include="src\core\runtime\BootGate.cpp" />
+    <ClCompile Include="src\core\runtime\GameState.cpp" />
+    <ClCompile Include="src\core\runtime\LocalPlayer.cpp" />
+    <ClCompile Include="vendor\detours\detours.cpp" />
+    <ClCompile Include="vendor\detours\disasm.cpp" />
+    <ClCompile Include="vendor\detours\modules.cpp" />
+    <ClCompile Include="vendor\imgui\imgui.cpp" />
+    <ClCompile Include="vendor\imgui\imgui_draw.cpp" />
+    <ClCompile Include="vendor\imgui\imgui_impl_dx11.cpp" />
+    <ClCompile Include="vendor\imgui\imgui_impl_win32.cpp" />
+    <ClCompile Include="vendor\imgui\imgui_tables.cpp" />
+    <ClCompile Include="vendor\imgui\imgui_widgets.cpp" />
+    <ClCompile Include="src\bootstrap\main.cpp" />
+    <ClCompile Include="src\core\config\settings.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\game\generated\il2cpp-api-functions.h" />
+    <ClInclude Include="src\game\generated\il2cpp-api-functions-ptr.h" />
+    <ClInclude Include="src\game\generated\il2cpp-functions.h" />
+    <ClInclude Include="src\game\generated\il2cpp-metadata-version.h" />
+    <ClInclude Include="src\game\generated\il2cpp-types-ptr.h" />
+    <ClInclude Include="src\game\generated\il2cpp-types.h" />
+    <ClInclude Include="src\core\logging\helpers.h" />
+    <ClInclude Include="src\core\logging\CrashProbe.h" />
+    <ClInclude Include="src\core\logging\DbgFileLog.h" />
+    <ClInclude Include="src\core\il2cpp\il2cpp-appdata.h" />
+    <ClInclude Include="src\core\il2cpp\il2cpp-init.h" />
+    <ClInclude Include="src\core\il2cpp\pch-il2cpp.h" />
+    <ClInclude Include="src\core\il2cpp\Il2CppContainers.h" />
+    <ClInclude Include="src\platform\dx11\Dx11.h" />
+    <ClInclude Include="src\core\ipc\IpcBridge.h" />
+    <ClInclude Include="src\core\ipc\BridgeLatencyDiag.h" />
+    <ClInclude Include="src\core\ipc\IpcFraming.h" />
+    <ClInclude Include="src\core\ipc\IpcJson.h" />
+    <ClInclude Include="src\core\ipc\IpcMessages.h" />
+    <ClInclude Include="src\gui\CamState.h" />
+    <ClInclude Include="src\gui\MinimapNav.h" />
+    <ClInclude Include="src\gui\tabs\CameraTAB.h" />
+    <ClInclude Include="src\gui\tabs\WorldTAB.h" />
+    <ClInclude Include="src\gui\tabs\PlayerTAB.h" />
+    <ClInclude Include="src\gui\tabs\TestTAB.h" />
+    <ClInclude Include="src\gui\tabs\CombatTab\CombatTAB.h" />
+    <ClInclude Include="src\gui\tabs\VisualsTAB.h" />
+    <ClInclude Include="src\game\math\W2S.h" />
+    <ClInclude Include="src\game\math\MoveSpeed.h" />
+    <ClInclude Include="src\platform\hooks\DirectX.h" />
+    <ClInclude Include="src\platform\hooks\InitHooks.h" />
+    <ClInclude Include="src\platform\hooks\Il2CppHook.h" />
+    <ClInclude Include="src\features\movement\dodge\ProjectileTracking.h" />
+    <ClInclude Include="src\features\projectiles\ProjectileRuntimeReader.h" />
+    <ClInclude Include="src\features\projectiles\ProjectileStore.h" />
+    <ClInclude Include="src\features\projectiles\ProjectileTrajectory.h" />
+    <ClInclude Include="src\features\projectiles\ShotOrigin.h" />
+    <ClInclude Include="src\features\account\HwidCapture.h" />
+    <ClInclude Include="src\features\account\CharSelect.h" />
+    <ClInclude Include="src\features\account\CredentialCapture.h" />
+    <ClInclude Include="src\features\combat\autoaim\modes\AutoAim.h" />
+    <ClInclude Include="src\features\combat\autoaim\shoot\ShootRuntime.h" />
+    <ClInclude Include="src\features\combat\autoaim\shoot\AimHooks.h" />
+    <ClInclude Include="src\features\combat\autoaim\core\AimMath.h" />
+    <ClInclude Include="src\features\combat\autoaim\core\TargetSelector.h" />
+    <ClInclude Include="src\features\combat\autoaim\core\WeaponProfile.h" />
+    <ClInclude Include="src\features\combat\autoaim\modes\KillAura.h" />
+    <ClInclude Include="src\features\combat\autoaim\modes\AutoFire.h" />
+    <ClInclude Include="src\features\combat\autoaim\modes\AutoBreakWalls.h" />
+    <ClInclude Include="src\features\combat\autoability\AutoAbility.h" />
+    <ClInclude Include="src\features\movement\dodge\AoeTracking.h" />
+    <ClInclude Include="src\features\visuals\skins\character\SkinChanger.h" />
+    <ClInclude Include="src\features\visuals\skins\SkinDatabase.h" />
+    <ClInclude Include="src\features\movement\speedhack\SpeedHack.h" />
+    <ClInclude Include="src\features\misc\FpsSetter.h" />
+    <ClInclude Include="src\features\movement\dodge\ChatToast.h" />
+    <ClInclude Include="src\features\movement\dodge\XDodge.h" />
+    <ClInclude Include="src\features\movement\dodge\DangerPlanner.h" />
+    <ClInclude Include="src\features\movement\dodge\RolloutDodge.h" />
+    <ClInclude Include="src\features\movement\dodge\ThreatIndex.h" />
+    <ClInclude Include="src\features\movement\dodge\GridThreatIndex.h" />
+    <ClInclude Include="src\features\movement\dodge\QuadtreeThreatIndex.h" />
+    <ClInclude Include="src\features\movement\dodge\DodgeHit.h" />
+    <ClInclude Include="src\features\movement\dodge\DodgeSpeed.h" />
+    <ClInclude Include="src\features\movement\dodge\DodgeGeometry.h" />
+    <ClInclude Include="src\features\movement\dodge\MovementRuntime.h" />
+    <ClInclude Include="src\features\movement\dodge\ProjectileCatalog.h" />
+    <ClInclude Include="src\features\movement\dodge\SteerInput.h" />
+    <ClInclude Include="src\features\movement\dodge\Mangled.h" />
+    <ClInclude Include="src\features\movement\zdodge\ZDodge.h" />
+    <ClInclude Include="src\features\movement\zdodge\ZDodgeTypes.h" />
+    <ClInclude Include="src\features\movement\zdodge\ZDodgePlanner.h" />
+    <ClInclude Include="src\features\movement\zdodge\ZDodgeSensors.h" />
+    <ClInclude Include="src\features\movement\zdodge\ZDodgeDebug.h" />
+    <ClInclude Include="src\features\movement\zdodge\ZDodgeTarget.h" />
+    <ClInclude Include="src\features\movement\repp\ReppTypes.h" />
+    <ClInclude Include="src\features\movement\repp\RePP.h" />
+    <ClInclude Include="src\features\movement\repp\ReppSensors.h" />
+    <ClInclude Include="src\features\movement\repp\ReppPlanner.h" />
+    <ClInclude Include="src\features\movement\repp\ReppField.h" />
+    <ClInclude Include="src\features\movement\repp\ReppCommit.h" />
+    <ClInclude Include="src\features\movement\repp\ReppDebug.h" />
+    <ClInclude Include="src\features\movement\pjdodge\PJDodgeTypes.h" />
+    <ClInclude Include="src\features\movement\pjdodge\PJDodge.h" />
+    <ClInclude Include="src\features\movement\pjdodge\PJDodgeCore.h" />
+    <ClInclude Include="src\features\movement\pjdodge\PJDodgeSensors.h" />
+    <ClInclude Include="src\features\movement\pjdodge\PJDodgeDebug.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeTypes.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeSensors.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeCore.h" />
+    <ClInclude Include="src\features\movement\dodge\MovementFrameBudget.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeLaneMotion.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeTrajectoryPhase.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeTimedPlanner.h" />
+    <ClInclude Include="src\features\movement\spacetime\SpacetimeCore.h" />
+    <ClInclude Include="src\features\movement\spacetime\ProjectileContact.h" />
+    <ClInclude Include="src\features\projectiles\ProjectileRetirePolicy.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeSolver.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgePathfinder.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeWorker.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeWorkerCycle.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeTelemetry.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgePredErr.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeGoalOwner.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeMapDiag.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeStandoff.h" />
+    <ClInclude Include="src\features\movement\contact\Contact.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodge.h" />
+    <ClInclude Include="src\features\movement\udodge\UDodgeDebug.h" />
+    <ClInclude Include="src\features\movement\sensors\TileSensor.h" />
+    <ClInclude Include="src\features\movement\sensors\TileOccupancy.h" />
+    <ClInclude Include="vendor\minhook\MinHook.h" />
+    <ClInclude Include="src\core\config\keybinds.h" />
+    <ClInclude Include="src\core\runtime\Il2CppResolver.h" />
+    <ClInclude Include="src\core\runtime\MemRead.h" />
+    <ClInclude Include="src\core\runtime\RuntimeOffsets.h" />
+    <ClInclude Include="src\core\runtime\BootGate.h" />
+    <ClInclude Include="src\core\runtime\GameState.h" />
+    <ClInclude Include="src\core\runtime\LocalPlayer.h" />
+    <ClInclude Include="src\features\combat\autoaim\ui\FeatAutoAim.h" />
+    <ClInclude Include="src\features\combat\autoaim\ui\FeatMagnetAim.h" />
+    <ClInclude Include="src\features\loot\BagLooter.h" />
+    <ClInclude Include="src\features\combat\autonexus\AutoNexus.h" />
+    <ClInclude Include="src\features\combat\enemytracker\EnemyTracker.h" />
+    <ClInclude Include="src\features\combat\autoaim\shoot\ProjNoclip.h" />
+    <ClInclude Include="src\features\movement\noclip\Noclip.h" />
+    <ClInclude Include="src\features\movement\noclip\NoclipHook.h" />
+    <ClInclude Include="src\features\movement\collider\PlayerCollider.h" />
+    <ClInclude Include="src\features\control\FeatureState.h" />
+    <ClInclude Include="src\features\control\FeatureCommandRegistry.h" />
+    <ClInclude Include="src\features\visuals\CosmeticOverrides.h" />
+    <ClInclude Include="src\features\visuals\FloatingTextService.h" />
+    <ClInclude Include="src\features\runtime\FeatureRuntime.h" />
+    <ClInclude Include="src\game\symbols\BeebyteName.h" />
+    <ClInclude Include="src\game\symbols\GameClasses.h" />
+    <ClInclude Include="src\game\objects\GameObjects.h" />
+    <ClInclude Include="src\game\actions\ItemUse.h" />
+    <ClInclude Include="vendor\detours\detours.h" />
+    <ClInclude Include="vendor\imgui\imconfig.h" />
+    <ClInclude Include="vendor\imgui\imgui.h" />
+    <ClInclude Include="vendor\imgui\imgui_impl_dx11.h" />
+    <ClInclude Include="vendor\imgui\imgui_impl_win32.h" />
+    <ClInclude Include="vendor\imgui\imgui_internal.h" />
+    <ClInclude Include="vendor\imgui\imstb_rectpack.h" />
+    <ClInclude Include="vendor\imgui\imstb_textedit.h" />
+    <ClInclude Include="vendor\imgui\imstb_truetype.h" />
+    <ClInclude Include="src\bootstrap\main.h" />
+    <ClInclude Include="src\core\config\settings.h" />
+    <ClInclude Include="src\core\security\xorstr.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="appdata">
+      <UniqueIdentifier>{c05ecbb0-c329-4bbb-862f-42d09b3f2344}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="framework">
+      <UniqueIdentifier>{37686ba7-a34d-4a2c-875f-76ea7c2966aa}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="user">
+      <UniqueIdentifier>{8d012957-e190-421f-97a8-a20bdede5876}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="libraries">
+      <UniqueIdentifier>{9f9c6c12-6f55-4ba4-a15d-7311ef7a5401}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="libraries\detours">
+      <UniqueIdentifier>{53655ce9-9b58-4e51-a814-50520f1eedf9}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="libraries\imgui">
+      <UniqueIdentifier>{5ad64231-b799-4070-a7eb-5142673fec19}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="handlers">
+      <UniqueIdentifier>{7e4762a3-b79b-4ff8-84d6-f6c6992ad21f}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="handlers\gui">
+      <UniqueIdentifier>{34cbddef-5448-472b-b7f1-1ff40c8761e4}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="handlers\gui\tabs">
+      <UniqueIdentifier>{bad24293-8698-4647-ba7b-ea4869111055}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="handlers\hooks">
+      <UniqueIdentifier>{805e5f6b-185c-4c5e-b49b-63778f7e3929}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="definitions">
+      <UniqueIdentifier>{7d917a43-6f31-4ba9-8ef2-4ce46ddeb7df}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>
