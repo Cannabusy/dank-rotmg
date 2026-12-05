@@ -5085,6 +5085,10 @@ export default function App() {
             detail: String(e?.message ?? e ?? ""),
           });
         }
+        setTimeout(() => {
+          if (!cancelled) setSplashState((s) => ({ ...s, open: false }));
+        }, 2000);
+        return;
       }
       setTimeout(() => {
         if (!cancelled) setSplashState((s) => ({ ...s, open: false }));

@@ -62,12 +62,8 @@ fn new_exe_path(cur: &Path) -> PathBuf {
 }
 
 fn check_main_branch_fallback() -> AppUpdateCheck {
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
     let ver_url = format!(
-        "https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/dank/VERSION?t={ts}"
+        "https://api.github.com/repos/{GITHUB_REPO}/contents/dank/VERSION?ref={GITHUB_BRANCH}"
     );
     let mut cmd = Command::new("curl.exe");
     cmd.args([
@@ -76,6 +72,8 @@ fn check_main_branch_fallback() -> AppUpdateCheck {
         "6",
         "-H",
         "User-Agent: DankRealm-Updater",
+        "-H",
+        "Accept: application/vnd.github.raw",
         "-H",
         "Cache-Control: no-cache",
         &ver_url,
@@ -87,6 +85,7 @@ fn check_main_branch_fallback() -> AppUpdateCheck {
         Ok(o) if o.status.success() => o,
         Ok(o) => {
             let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            eprintln!("[updater] VERSION check failed: {err}");
             return AppUpdateCheck {
                 current_version: CURRENT_VERSION.to_string(),
                 latest_version: None,
@@ -101,6 +100,7 @@ fn check_main_branch_fallback() -> AppUpdateCheck {
             };
         }
         Err(e) => {
+            eprintln!("[updater] curl.exe failed: {e}");
             return AppUpdateCheck {
                 current_version: CURRENT_VERSION.to_string(),
                 latest_version: None,
@@ -115,32 +115,20 @@ fn check_main_branch_fallback() -> AppUpdateCheck {
     let remote_raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let latest_clean = remote_raw.trim_start_matches(['v', 'V']).to_string();
     let newer = !latest_clean.is_empty() && is_newer(&latest_clean, CURRENT_VERSION);
-
     let candidate_url = format!(
         "https://github.com/{GITHUB_REPO}/raw/{GITHUB_BRANCH}/dist/DankRealm.exe"
     );
-    let mut has_exe = false;
-    if newer {
-        let mut head = Command::new("curl.exe");
-        head.args([
-            "-fsSIL",
-            "--max-time",
-            "6",
-            "-H",
-            "User-Agent: DankRealm-Updater",
-            &candidate_url,
-        ]);
-        #[cfg(windows)]
-        head.creation_flags(CREATE_NO_WINDOW);
-        has_exe = head.status().map(|s| s.success()).unwrap_or(false);
-    }
+    eprintln!(
+        "[updater] main check: local={} remote={} newer={}",
+        CURRENT_VERSION, latest_clean, newer
+    );
 
     AppUpdateCheck {
         current_version: CURRENT_VERSION.to_string(),
         latest_version: if latest_clean.is_empty() { None } else { Some(latest_clean) },
-        update_available: newer && has_exe,
-        download_url: if has_exe { Some(candidate_url) } else { None },
-        asset_name: if has_exe { Some("DankRealm.exe".to_string()) } else { None },
+        update_available: newer,
+        download_url: if newer { Some(candidate_url) } else { None },
+        asset_name: if newer { Some("DankRealm.exe".to_string()) } else { None },
         error: None,
     }
 }
