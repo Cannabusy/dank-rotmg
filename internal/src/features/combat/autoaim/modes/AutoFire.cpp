@@ -5,6 +5,8 @@
 #include "features/combat/autoaim/modes/AutoAim.h"
 #include "features/combat/autoaim/modes/KillAura.h"
 #include "features/combat/autoaim/core/TargetSelector.h"
+#include "features/combat/autoaim/core/WeaponProfile.h"
+#include "RuntimeOffsets.h"
 #include "features/combat/enemytracker/EnemyTracker.h"
 #include "core/runtime/InputFocus.h"
 #include "features/combat/autoaim/shoot/ShootRuntime.h"
@@ -165,11 +167,29 @@ public:
     }
     bool Fire(float px, float py, float tx, float ty)
     {
-        // Throttle ShootWithAngle calls (~75ms) so we don't spam the client
-        // attack animation 144 times/sec while on attack cooldown.
-        static ULONGLONG s_lastPullMs = 0;
+        uint64_t conds = 0;
+        if (Game::Character(m_local).Conditions(conds)) {
+            using CE = RuntimeOffsets::ConditionEffects;
+            if (RuntimeOffsets::HasCondition(conds, CE::Stunned) ||
+                RuntimeOffsets::HasCondition(conds, CE::Paused) ||
+                RuntimeOffsets::HasCondition(conds, CE::Stasis) ||
+                RuntimeOffsets::HasCondition(conds, CE::Petrified))
+                return true;
+        }
+
         const ULONGLONG nowMs = GetTickCount64();
-        if (nowMs - s_lastPullMs < 75ULL)
+        const uint64_t lastSpawn = WeaponCalibrator::GetLastSpawnMs();
+        const float estPeriod = WeaponCalibrator::GetEstimatedPeriodMs();
+        if (lastSpawn > 0 && estPeriod > 60.f && nowMs > lastSpawn) {
+            const ULONGLONG cooldownWait = static_cast<ULONGLONG>(estPeriod * 0.85f);
+            if (nowMs - lastSpawn < (cooldownWait > 80ULL ? cooldownWait : 80ULL))
+                return true;
+        }
+
+        // Throttle ShootWithAngle retries (~150ms if no projectile spawned yet)
+        // so we don't spam the client attack animation while on cooldown.
+        static ULONGLONG s_lastPullMs = 0;
+        if (nowMs - s_lastPullMs < 150ULL)
             return true;
         if (!ShootRuntime::CallShootWithAngle(m_local, AutoAim::ShotAngleTo(px, py, tx, ty))) return false;
         s_lastPullMs = nowMs;

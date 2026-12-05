@@ -62,17 +62,28 @@ inline const char* DbgFileLogPath()
 //
 //   cmd:         set RE_TRACE_LOG=1  &&  "RotMG Exalt.exe"
 //   PowerShell:  $env:RE_TRACE_LOG=1 ;  & "RotMG Exalt.exe"
+inline std::atomic<bool>& RuntimeTraceFlag()
+{
+    static std::atomic<bool> f{ false };
+    return f;
+}
+
+inline void DbgFileLogSetRuntimeEnabled(bool on)
+{
+    RuntimeTraceFlag().store(on, std::memory_order_relaxed);
+}
+
 inline bool DbgFileLogEnabled()
 {
 #ifdef _DEBUG
     return true;
 #else
-    static const bool s_enabled = [] {
+    static const bool s_envEnabled = [] {
         char v[32] = {};
         const DWORD n = GetEnvironmentVariableA("RE_TRACE_LOG", v, sizeof(v));
         return n > 0 && n < sizeof(v) && v[0] != '\0' && v[0] != '0';
     }();
-    return s_enabled;
+    return s_envEnabled || RuntimeTraceFlag().load(std::memory_order_relaxed);
 #endif
 }
 
@@ -144,6 +155,15 @@ inline void DbgFileLogFlush()
 // DLL_PROCESS_DETACH). Flushes the queue with try_lock (see the note above —
 // never blocks) and puts every later DbgFileLogWrite call back to unbuffered,
 // immediately-flushed writes for the rest of the process's life.
+inline void DbgFileLogSetImmediateFlush(bool on)
+{
+    DbgFileLogDetail::ImmediateMode().store(on, std::memory_order_seq_cst);
+    if (on) {
+        std::unique_lock<std::mutex> lk(DbgFileLogDetail::BufMutex(), std::try_to_lock);
+        if (lk.owns_lock()) DbgFileLogDetail::FlushLocked();
+    }
+}
+
 inline void DbgFileLogEnterCrashMode()
 {
     if (DbgFileLogDetail::ImmediateMode().exchange(true, std::memory_order_seq_cst))

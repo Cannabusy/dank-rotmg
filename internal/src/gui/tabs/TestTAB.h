@@ -63,4 +63,8 @@ bool      IsAnyAutoDodgeEnabled();
     void SetShowAimOverlay(bool enabled);
     void SetEndgameOverlay(bool enabled);
     void SetAoeDangerOverlay(bool enabled);
+    void SetTileIndicatorEnabled(bool enabled);
+    void SetTileIndicatorShowDamage(bool enabled);
+    void SetTileIndicatorShowSlow(bool enabled);
+    void SetTileIndicatorRadius(int radiusTiles);
 }

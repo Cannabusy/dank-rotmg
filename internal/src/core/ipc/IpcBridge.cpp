@@ -409,6 +409,7 @@ DWORD WINAPI IpcBridgeThread(LPVOID)
             for (int drainedCount = 0; drainedCount < kMaxDrainPerIteration; ++drainedCount) {
                 int readLen = IpcFraming::ReadMessage(hPipe, readBuf, sizeof(readBuf) - 1);
                 if (readLen < 0) {
+                    DBG_FILE_LOG("[IpcBridgeThread] Server disconnected (ReadMessage < 0).");
                     DbgLog("Server disconnected.");
                     connected = false;
                     break;
@@ -427,6 +428,7 @@ DWORD WINAPI IpcBridgeThread(LPVOID)
                     s_conn.heartbeatMisses++;
                     DbgLog("Heartbeat miss #%d.", s_conn.heartbeatMisses);
                     if (s_conn.heartbeatMisses >= HEARTBEAT_MAX_MISSES) {
+                        DBG_FILE_LOG("[IpcBridgeThread] Too many heartbeat misses (" << s_conn.heartbeatMisses << ") — disconnecting.");
                         DbgLog("Too many misses - disconnecting.");
                         connected = false;
                         break;
@@ -536,9 +538,11 @@ DWORD WINAPI IpcBridgeThread(LPVOID)
 
         s_conn = {};
         CloseHandle(hPipe);
+        DBG_FILE_LOG("[IpcBridgeThread] Disconnected. Will reconnect (shutdown=" << (s_shutdown ? 1 : 0) << ").");
         DbgLog("Disconnected. Will reconnect.");
     }
 
+    DBG_FILE_LOG("[IpcBridgeThread] Thread exiting.");
     DbgLog("Thread exiting.");
     return 0;
 }

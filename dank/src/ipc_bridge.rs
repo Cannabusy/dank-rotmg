@@ -276,6 +276,7 @@ pub fn run_server_blocking(app: AppHandle) {
         run_server_inner(app);
     }));
     if let Err(e) = result {
+        crate::dlog!("[bridge] FATAL PANIC in bridge server: {:?}", e);
         eprintln!("[bridge] FATAL PANIC in bridge server: {:?}", e);
     }
 }
@@ -289,10 +290,17 @@ fn run_server_inner(app: AppHandle) {
     }
 
     loop {
+        crate::dlog!("[bridge] Waiting for DLL connection on {PIPE_NAME}...");
         eprintln!("[bridge] Waiting for DLL connection on {PIPE_NAME}...");
         match accept_one_blocking(&app, &handle) {
-            Ok(()) => eprintln!("[bridge] DLL session ended normally"),
-            Err(e) => eprintln!("[bridge] DLL session error: {e}"),
+            Ok(()) => {
+                crate::dlog!("[bridge] DLL session ended normally");
+                eprintln!("[bridge] DLL session ended normally");
+            }
+            Err(e) => {
+                crate::dlog!("[bridge] DLL session error: {e}");
+                eprintln!("[bridge] DLL session error: {e}");
+            }
         }
 
         {
@@ -379,6 +387,7 @@ fn accept_one_blocking(app: &AppHandle, handle: &BridgeHandle) -> io::Result<()>
         }
     }
 
+    crate::dlog!("[bridge] DLL connected to pipe!");
     eprintln!("[bridge] DLL connected to pipe!");
 
     // Channel for outbound messages.
@@ -420,6 +429,7 @@ fn accept_one_blocking(app: &AppHandle, handle: &BridgeHandle) -> io::Result<()>
 
         let msg_len = u32::from_le_bytes(len_buf) as usize;
         if msg_len == 0 || msg_len > 10 * 1024 * 1024 {
+            crate::dlog!("[bridge] bad message length: {msg_len}");
             eprintln!("[bridge] bad message length: {msg_len}");
             break Ok(());
         }
@@ -446,16 +456,19 @@ fn accept_one_blocking(app: &AppHandle, handle: &BridgeHandle) -> io::Result<()>
 
         if !validated {
             if msg_type != "hello" {
+                crate::dlog!("[bridge] expected hello, got '{msg_type}'");
                 eprintln!("[bridge] expected hello, got '{msg_type}'");
                 break Ok(());
             }
             let version = msg.get("version").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
             let protocol = msg.get("protocol").and_then(|v| v.as_str()).unwrap_or("");
             if version != PROTOCOL_VERSION || protocol != PROTOCOL_TAG {
+                crate::dlog!("[bridge] protocol mismatch: v{version} ({protocol}) != v{PROTOCOL_VERSION} ({PROTOCOL_TAG})");
                 eprintln!("[bridge] protocol mismatch: v{version} ({protocol}) != v{PROTOCOL_VERSION} ({PROTOCOL_TAG})");
                 break Ok(());
             }
             validated = true;
+            crate::dlog!("[bridge] Hello validated — protocol v{version} ({protocol})");
             eprintln!("[bridge] Hello validated — protocol v{version} ({protocol})");
 
             let cached_features = {
@@ -488,6 +501,7 @@ fn accept_one_blocking(app: &AppHandle, handle: &BridgeHandle) -> io::Result<()>
                     if hb_await.swap(true, Ordering::SeqCst) {
                         let misses = hb_misses.fetch_add(1, Ordering::SeqCst) + 1;
                         if misses >= 3 {
+                            crate::dlog!("[bridge] {misses} heartbeat misses from DLL");
                             eprintln!("[bridge] {misses} heartbeat misses from DLL");
                             break;
                         }

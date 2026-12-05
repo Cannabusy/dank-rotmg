@@ -32,6 +32,7 @@ static std::atomic<int>     s_aimModeInt{ 0 };
 static std::atomic<int32_t> s_lockedEnemyId{ -1 };
 
 static std::atomic<bool>    s_shootInvulnerable{ false };
+static std::atomic<bool>    s_shootStasis{ true };
 static std::atomic<bool>    s_prioritizeBosses{ false };
 static std::atomic<bool>    s_ignoreWalls{ true };
 static std::atomic<bool>    s_ignoreScenery{ true };
@@ -193,6 +194,7 @@ static void RunTick()
     TargetSelector::Config cfg;
     cfg.mode                 = static_cast<TargetSelector::Mode>(s_aimModeInt.load(std::memory_order_relaxed));
     cfg.shootInvulnerable    = s_shootInvulnerable.load(std::memory_order_relaxed);
+    cfg.shootStasis          = s_shootStasis.load(std::memory_order_relaxed);
     cfg.prioritizeBosses     = s_prioritizeBosses.load(std::memory_order_relaxed);
     cfg.ignoreWalls          = s_ignoreWalls.load(std::memory_order_relaxed);
     cfg.ignoreScenery        = s_ignoreScenery.load(std::memory_order_relaxed);
@@ -282,6 +284,9 @@ float ShotAngleTo(float px, float py, float tx, float ty) {
 
 void SetShootInvulnerable(bool on)   { s_shootInvulnerable.store(on, std::memory_order_relaxed); }
 bool IsShootInvulnerable()           { return s_shootInvulnerable.load(std::memory_order_relaxed); }
+
+void SetShootStasis(bool on)         { s_shootStasis.store(on, std::memory_order_relaxed); }
+bool IsShootStasis()                 { return s_shootStasis.load(std::memory_order_relaxed); }
 
 void SetPrioritizeBosses(bool on)    { s_prioritizeBosses.store(on, std::memory_order_relaxed); }
 bool IsPrioritizeBosses()            { return s_prioritizeBosses.load(std::memory_order_relaxed); }

@@ -1384,6 +1384,19 @@ bool MapObjectConditionsMakeUntargetable(uint32_t word0, uint32_t word1)
         || HasCondition(full, ConditionEffects::Invulnerable);// bit 24 — permanent immunity
 }
 
+bool MapObjectConditionsAreInvulnerable(uint32_t word0, uint32_t word1)
+{
+    const uint64_t full = GetFullConditions(word0, word1);
+    return HasCondition(full, ConditionEffects::Invincible)
+        || HasCondition(full, ConditionEffects::Invulnerable);
+}
+
+bool MapObjectConditionsAreStasis(uint32_t word0, uint32_t word1)
+{
+    const uint64_t full = GetFullConditions(word0, word1);
+    return HasCondition(full, ConditionEffects::Stasis);
+}
+
 // Guarded single-offset read + shape validation. COHCKAPOLCA is a 1-D Int32[]
 // the game allocates with THREE elements (LKHPPBEGNOM..ctor: `new Int32[3]`):
 // object header {klass, monitor, bounds==null, max_length}. The old check demanded

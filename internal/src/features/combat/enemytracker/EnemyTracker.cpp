@@ -120,7 +120,7 @@ static bool SehReadLocalKlassAndPos(void* local, float* outX, float* outY, uint6
 struct CandidateOut {
     int32_t id, objType, hp, maxHp;
     float   x, y;
-    bool    isInvulnerable, hasHealthBar, isScenery;
+    bool    isInvulnerable, isStasis, hasHealthBar, isScenery;
     void*   ptr;
     void*   projectiles;       // ObjectProperties.Projectiles (ProjectileProperties[]), may be null
     uintptr_t projectileCount;
@@ -262,11 +262,13 @@ static bool SehReadCandidate(void* entity, int32_t id, void* local, uint64_t loc
         // shooter model. Mark it invulnerable and let each combat mode decide.
         uint32_t cond0 = 0, cond1 = 0;
         const bool condOk = RuntimeOffsets::TryReadMapObjectConditions(entity, &cond0, &cond1);
-        if (condOk && (cond0 | cond1) && RuntimeOffsets::MapObjectConditionsMakeUntargetable(cond0, cond1))
+        if (condOk && (cond0 | cond1) && RuntimeOffsets::MapObjectConditionsAreInvulnerable(cond0, cond1))
             isInvuln = true;
+        const bool isStasis = condOk && (cond0 | cond1) && RuntimeOffsets::MapObjectConditionsAreStasis(cond0, cond1);
 
-        out.id            = id;
+        out.id             = id;
         out.isInvulnerable = isInvuln;
+        out.isStasis       = isStasis;
         out.hasHealthBar  = (noHB == 0);
         out.isScenery     = isStatic && projectileCount == 0;
         out.ptr           = entity;
@@ -400,6 +402,7 @@ static void BuildLocked(ULONGLONG now, EnemyTracker::WatchVerdict& watch)
         e.hp             = cand.hp;
         e.maxHp          = cand.maxHp;
         e.isInvulnerable = cand.isInvulnerable;
+        e.isStasis       = cand.isStasis;
         e.hasHealthBar   = cand.hasHealthBar;
         e.isScenery      = cand.isScenery;
         e.ptr            = cand.ptr;

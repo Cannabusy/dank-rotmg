@@ -26,7 +26,8 @@ namespace EnemyTracker {
 enum class LockState : uint8_t {
     None,           // no lock (id <= 0)
     Live,           // alive and damageable
-    Invulnerable,   // alive, not damageable right now: keep the fight, do not shoot
+    Invulnerable,   // alive, invulnerable/invincible: keep the fight, do not shoot unless enabled
+    Stasis,         // alive, in stasis: keep the fight, shoot if shootStasis is enabled
     Gone,           // dead, or not in the snapshot (killed, despawned, out of view, filtered)
 };
 
@@ -53,7 +54,8 @@ inline LockInfo ResolveLock(const std::vector<Entry>& snapshot, int32_t lockId)
     for (const Entry& e : snapshot) {
         if (e.id != lockId) continue;
         if (!EntryAlive(e)) return info;
-        info.state = e.isInvulnerable ? LockState::Invulnerable : LockState::Live;
+        info.state = e.isInvulnerable ? LockState::Invulnerable
+                   : (e.isStasis ? LockState::Stasis : LockState::Live);
         info.entry = &e;
         info.x = e.x;
         info.y = e.y;
@@ -66,7 +68,9 @@ inline LockInfo ResolveLock(const std::vector<Entry>& snapshot, int32_t lockId)
 // Invulnerable lock, and nothing else.
 inline bool Engages(const LockInfo& lock)
 {
-    return lock.state == LockState::Live || lock.state == LockState::Invulnerable;
+    return lock.state == LockState::Live
+        || lock.state == LockState::Invulnerable
+        || lock.state == LockState::Stasis;
 }
 
 // This thread's snapshot (call EnemyTracker::Tick first on this thread).

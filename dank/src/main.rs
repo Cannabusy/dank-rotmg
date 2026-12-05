@@ -10,6 +10,7 @@
 #[macro_use]
 mod logger;
 mod account_store;
+mod app_updater;
 mod behavior_profile;
 mod intelligence;
 mod overseer;
@@ -1057,6 +1058,14 @@ async fn set_plugin_setting(
 fn set_proxy_plugin(key: String, value: serde_json::Value, state: State<'_, AppState>) -> Result<(), String> {
     let mut s = state.inner.lock().unwrap();
     apply_proxy_plugin_kv(&mut s, &key, &value);
+    if key == "_ui_packetLoggerEnabled" {
+        s.last_sent_features.insert("dllTraceLogEnabled".to_string(), value.clone());
+        if s.dll_connected {
+            if let Some(bridge) = &s.bridge {
+                let _ = bridge.send_feature_value("dllTraceLogEnabled", &value);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1169,7 +1178,9 @@ pub fn apply_proxy_plugin_kv(s: &mut Inner, key: &str, value: &serde_json::Value
         "_ui_rewriteOutbound"    => config.killaura_rewrite_outbound = value.as_bool().unwrap_or(false),
         "_ui_spoofPlayerPosition"=> config.killaura_spoof_player_pos = value.as_bool().unwrap_or(true),
         // Diagnostics
-        "_ui_packetLoggerEnabled" => config.packet_logger_enabled = value.as_bool().unwrap_or(false),
+        "_ui_packetLoggerEnabled" => {
+            config.packet_logger_enabled = value.as_bool().unwrap_or(false);
+        }
         "_ui_logServer"         => config.log_server = value.as_bool().unwrap_or(true),
         "_ui_logClient"         => config.log_client = value.as_bool().unwrap_or(false),
         "_ui_packetDumpHex"     => config.packet_dump_hex = value.as_bool().unwrap_or(false),
@@ -1256,6 +1267,7 @@ pub fn apply_proxy_plugin_kv(s: &mut Inner, key: &str, value: &serde_json::Value
         "_ui_minArmorTier"      => config.min_armor_tier = value.as_i64().unwrap_or(14) as i32,
         "_ui_minRingTier"       => config.min_ring_tier = value.as_i64().unwrap_or(7) as i32,
         "_ui_stackConsumables"  => config.stack_consumables = value.as_bool().unwrap_or(true),
+        "_ui_swapLoot"          => config.swap_loot = value.as_bool().unwrap_or(false),
         "_ui_lootWishlist"      => config.loot_wishlist = parse_csv_patterns(value.as_str().unwrap_or("")),
         "_ui_lootBlacklist"     => config.loot_blacklist = parse_csv_patterns(value.as_str().unwrap_or("")),
         "_ui_walkToBagLoot"     => config.walk_to_bag_loot = value.as_bool().unwrap_or(false),
@@ -1905,8 +1917,35 @@ fn spawn_game_watcher(app: AppHandle) {
 
 // ── Entry point ────────────────────────────────────────────────────────────
 
+#[tauri::command]
+fn get_app_version() -> &'static str {
+    app_updater::CURRENT_VERSION
+}
+
+#[tauri::command]
+async fn check_app_update() -> app_updater::AppUpdateCheck {
+    tokio::task::spawn_blocking(app_updater::check_latest_release)
+        .await
+        .unwrap_or_else(|e| app_updater::AppUpdateCheck {
+            current_version: app_updater::CURRENT_VERSION.to_string(),
+            latest_version: None,
+            update_available: false,
+            download_url: None,
+            asset_name: None,
+            error: Some(format!("Update task failed: {e}")),
+        })
+}
+
+#[tauri::command]
+async fn install_app_update(download_url: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || app_updater::download_and_restart(&download_url))
+        .await
+        .map_err(|e| format!("Install task failed: {e}"))?
+}
+
 fn main() {
     logger::init();
+    app_updater::cleanup_old_exe();
     tauri::Builder::default()
         .manage(AppState {
             inner: Mutex::new(Inner::default()),
@@ -2051,6 +2090,9 @@ fn main() {
             rename_script_package,
             set_window_toggle_hotkey,
             get_logs,
+            get_app_version,
+            check_app_update,
+            install_app_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DankRealm")

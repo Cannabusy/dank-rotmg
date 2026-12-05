@@ -21,7 +21,8 @@ All toggles and settings persist in `%USERPROFILE%\Documents\dankrealm\plugin-co
 | `autoAimIgnoreWalls` | Skip walls | `true` | Ignores walls/pillars without health bars. |
 | `autoAimIgnoreScenery` | Skip breakables | `true` | Ignores non-shooting scenery and breakables. |
 | `autoAimIgnoreCubes` | Skip Cubes | `false` | Skips Cube enemies to preserve the *Friend of the Cubes* fame bonus. |
-| `autoAimShootInvulnerable` | Aim invuln | `false` | Allows targeting enemies while Invulnerable or in Stasis. |
+| `autoAimShootInvulnerable` | Aim invuln | `false` | Allows targeting enemies while Invulnerable or Invincible. |
+| `autoAimShootStasis` | Aim stasis | `true` | Allows targeting enemies while in Stasis (useful for bosses). |
 | `autoAimShootWhileStealthed` | Shoot stealthed | `true` | Continues firing while invisible/stealthed. |
 | `projectileNoclipEnabled` | Proj noclip | `false` | Client-side projectile obstacle bypass. |
 | `autoAimShowTargetOverlay` | Target reticle | `true` | Draws a reticle and aim line on the locked target. |

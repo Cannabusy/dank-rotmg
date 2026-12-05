@@ -127,6 +127,13 @@ namespace {
             FH_BOOL("autoAimIgnoreWalls", AutoAim::SetIgnoreWalls),
             FH_BOOL("autoAimIgnoreScenery", AutoAim::SetIgnoreScenery),
             FH_BOOL("autoAimShootInvulnerable", AutoAim::SetShootInvulnerable),
+            FH_BOOL("autoAimShootStasis", AutoAim::SetShootStasis),
+            FH_BOOL("dllTraceLogEnabled", {
+                const bool on = f.Bool();
+                DbgFileLogSetRuntimeEnabled(on);
+                DbgFileLogSetImmediateFlush(on);
+                if (on) DbgFileLogWrite("[IpcBridge] dllTraceLogEnabled=true (realtime flush ON)");
+            }),
             FH_BOOL("autoAimIgnoreCubes",       AutoAim::SetIgnoreCubes),
             FH_BOOL("autoAimShootWhileStealthed", AutoAim::SetShootWhileStealthed),
             FH_BOOL("autoAimMouseBoundingEnabled", AutoAim::SetMouseBoundingEnabled),
@@ -135,6 +142,10 @@ namespace {
             FH_BOOL("autoAimShowTargetOverlay", TestTAB::SetShowAimOverlay),
             FH_BOOL("endgameOverlay",           TestTAB::SetEndgameOverlay),
             FH_BOOL("aoeDangerOverlay",         TestTAB::SetAoeDangerOverlay),
+            FH_BOOL("tileIndicatorEnabled",     TestTAB::SetTileIndicatorEnabled),
+            FH_BOOL("tileIndicatorShowDamage",  TestTAB::SetTileIndicatorShowDamage),
+            FH_BOOL("tileIndicatorShowSlow",    TestTAB::SetTileIndicatorShowSlow),
+            FH_INT("tileIndicatorRadius",       TestTAB::SetTileIndicatorRadius),
             FH_BOOL("inSafeZone", FeatureState::SetInSafeZone),
             FH_TEXT("useSlotTargeted", FeatureState::SetPendingUseSlot),
             FH_BOOL("bagLooterEnabled", BagLooter::SetEnabled),

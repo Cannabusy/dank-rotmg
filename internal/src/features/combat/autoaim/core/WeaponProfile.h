@@ -27,6 +27,11 @@ void Tick(void* localPlayer);
 
 const WeaponProfile& GetProfile();
 
+// Timestamp (GetTickCount64) of the last local non-ability projectile spawn,
+// and the estimated fire period (ms) between consecutive spawns (0 if unknown).
+uint64_t GetLastSpawnMs();
+float    GetEstimatedPeriodMs();
+
 // Reset on realm transition so stale range data doesn't carry forward.
 void Reset();
 

@@ -384,6 +384,7 @@ pub struct ProxyPluginConfig {
     pub min_armor_tier: i32,
     pub min_ring_tier: i32,
     pub stack_consumables: bool,
+    pub swap_loot: bool,
     pub loot_wishlist: Vec<String>,
     pub loot_blacklist: Vec<String>,
     pub walk_to_bag_loot: bool,
@@ -503,6 +504,7 @@ impl Default for ProxyPluginConfig {
             min_armor_tier: 14,
             min_ring_tier: 7,
             stack_consumables: true,
+            swap_loot: false,
             loot_wishlist: Vec::new(),
             loot_blacklist: Vec::new(),
             walk_to_bag_loot: false,
@@ -2849,7 +2851,7 @@ impl ProxySession {
             }
         }
         let last_manual = LAST_MANUAL_SWAP_MS.load(std::sync::atomic::Ordering::Relaxed);
-        if last_manual > 0 && now_epoch_ms().saturating_sub(last_manual) < 2000 {
+        if last_manual > 0 && now_epoch_ms().saturating_sub(last_manual) < 600 {
             return;
         }
         self.pending_loot_dest.retain(|_, t| now.duration_since(*t).as_millis() < 2500);
@@ -2904,7 +2906,7 @@ impl ProxySession {
                 continue;
             }
             let bag_age_ms = now.duration_since(ent.spawned_at).as_millis();
-            if bag_age_ms < 500 {
+            if bag_age_ms < 150 {
                 continue;
             }
             if public_delay && is_public_bag_type(ent.object_type) && bag_age_ms < 2000 {
@@ -2959,12 +2961,13 @@ impl ProxySession {
         }
 
         let Some((_, _, bag_id, bag_slot, bag_item, dest_slot, dest_item)) = chosen else {
-            // If no nearby bag item, check if inventory/backpack consumables can stack into quickslots
+            // If no nearby bag item, check if inventory consumables can stack into quickslots
+            // whenever a matching quickslot is below max stack (or an empty unlocked slot exists).
             if self.plugin_config.stack_consumables {
                 for i in 0..8 {
                     let slot = 4 + i as i32;
                     let id = self.player.inventory[i];
-                    if id <= 0 || self.swapped_bag_slots.get(&(self.player.object_id, slot)) == Some(&id) {
+                    if id <= 0 {
                         continue;
                     }
                     if is_hp_consumable(id) || is_mp_consumable(id) {
@@ -2982,7 +2985,7 @@ impl ProxySession {
                                 if qslot == 1_000_002 && qitem <= 0 {
                                     self.pending_quickslot2_swap_at = Some(now);
                                 }
-                                self.swapped_bag_slots.insert((self.player.object_id, slot), id);
+                                self.pending_loot_dest.insert(qslot, now);
                                 self.last_loot_swap_at = Some(now);
                                 crate::dlog!("[auto-loot] quickslot stack inv slot={} item={} -> slot={}", slot, id, qslot);
                                 return;
@@ -3049,9 +3052,9 @@ impl ProxySession {
                 }
             }
         }
-        // White-Bag / Needed Stat-Pot Rescue Swap: if all slots are full and the drop is
-        // high-priority (>= 80), swap out the lowest-priority consumable/mark in inventory.
-        if loot_item_priority(bag_item, &self.plugin_config) >= 80 {
+        // White-Bag / Needed Stat-Pot Rescue Swap (opt-in via swap_loot): if all slots are full
+        // and the drop is high-priority (>= 80), swap out the lowest-priority consumable/mark in inventory.
+        if self.plugin_config.swap_loot && loot_item_priority(bag_item, &self.plugin_config) >= 80 {
             let mut rescue: Option<(u8, i32, i32)> = None;
             for i in 0..8 {
                 let slot = 4 + i as i32;
@@ -3510,6 +3513,7 @@ impl ClientPacketSession {
                 let owner_id = r.read_i32();
                 events.push(ParsedEvent::PlayerHit { bullet_id, owner_id });
                 if suppress_player_hit {
+                    crate::dlog!("[pkt-log C→S (proxy)] DROPPED id=90 (PLAYERHIT) bullet={} owner={}", bullet_id, owner_id);
                     continue;
                 }
             } else if pkt_id == PKT_ACCEPTTRADE {
@@ -3523,6 +3527,7 @@ impl ClientPacketSession {
                         .map(|d| d.as_millis() as u64)
                         .unwrap_or(0);
                     if last > 0 && now_ms.saturating_sub(last) < cd {
+                        crate::dlog!("[pkt-log C→S (proxy)] DROPPED id=36 (ACCEPTTRADE) trade-guard");
                         events.push(ParsedEvent::TradeGuardBlocked);
                         continue;
                     }
@@ -3530,6 +3535,9 @@ impl ClientPacketSession {
             } else if pkt_id == PKT_PLAYERSHOOT {
                 if let Some((ox, oy, spoof_player_pos)) = killaura_origin {
                     if let Some(new_body) = Self::rewrite_playershoot(body, ox, oy, spoof_player_pos) {
+                        if log_client {
+                            crate::dlog!("[pkt-log C→S (proxy)] REWROTE id=30 (PLAYERSHOOT) origin=({:.2},{:.2}) spoof_pos={}", ox, oy, spoof_player_pos);
+                        }
                         let new_len = (5 + new_body.len()) as u32;
                         let mut out_pkt = Vec::with_capacity(new_len as usize);
                         out_pkt.extend_from_slice(&new_len.to_be_bytes());
@@ -3605,8 +3613,8 @@ impl ClientPacketSession {
         // itemUsePos
         w.write_float(req.x);
         w.write_float(req.y);
-        // useType (1 for ability slot 1, 0 for consumables) + unknownInt
-        w.write_byte(if req.slot == 1 { 1 } else { 0 });
+        // useType: 0 = Default (standard abilities & consumables); 1 = StartUse (hold-only, causes FAILURE DC on standard abilities)
+        w.write_byte(0);
         w.write_i32(0);
 
         let body = w.finish();

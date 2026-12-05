@@ -4448,6 +4448,7 @@ function syncPluginToBackend(plugin: PluginDef, vals: Record<string, any>) {
     "noclip": "playerNoclipEnabled",
     "follow": "followEntityActive",
     "socket": "socketHotkeyActive",
+    "tile-indicator": "tileIndicatorEnabled",
   };
   const primaryKey = primaryKeyMap[plugin.id];
   if (primaryKey) {
@@ -5042,6 +5043,57 @@ export default function App() {
 
   const [launchPromptOpen, setLaunchPromptOpen] = useState(false);
   const [exitPromptOpen, setExitPromptOpen] = useState(false);
+  const [splashState, setSplashState] = useState<{
+    open: boolean;
+    message: string;
+    detail?: string;
+    error?: string;
+  }>({ open: true, message: "Checking for updates…", detail: "Cannabusy/dank-rotmg" });
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await invoke<{
+          currentVersion: string;
+          latestVersion?: string | null;
+          updateAvailable: boolean;
+          downloadUrl?: string | null;
+          assetName?: string | null;
+          error?: string | null;
+        }>("check_app_update");
+        if (cancelled) return;
+        if (res.updateAvailable && res.downloadUrl) {
+          setSplashState({
+            open: true,
+            message: `Updating v${res.currentVersion} → v${res.latestVersion ?? "latest"}…`,
+            detail: `Downloading ${res.assetName ?? "DankRealm.exe"} and restarting…`,
+          });
+          await invoke("install_app_update", { downloadUrl: res.downloadUrl });
+          return;
+        }
+        setSplashState({
+          open: true,
+          message: res.error ? "Offline / check skipped" : `Up to date (v${res.currentVersion})`,
+          detail: res.error ?? "Launching DankRealm…",
+        });
+      } catch (e: any) {
+        if (!cancelled) {
+          setSplashState({
+            open: true,
+            message: "Update failed — launching current build",
+            detail: String(e?.message ?? e ?? ""),
+          });
+        }
+      }
+      setTimeout(() => {
+        if (!cancelled) setSplashState((s) => ({ ...s, open: false }));
+      }, 650);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [pingStats, setPingStats] = useState<{ rttMs: number; p50Us: number; pps: number } | null>(null);
   const defaultServerKey = String(pluginValues["connect-tools._ui_defaultServer"] ?? "0");
 
@@ -5381,6 +5433,59 @@ export default function App() {
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {splashState.open && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "radial-gradient(circle at 50% 35%, #161d28 0%, #0b0e14 75%)",
+            zIndex: 20000,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 12,
+            padding: 24,
+          }}
+        >
+          <div style={{ fontFamily: "'Bungee', sans-serif", fontSize: 26, letterSpacing: 1.5, color: "#8cff3a" }}>
+            DANKREALM
+          </div>
+          <div style={{ fontSize: 13.5, fontWeight: 600, color: "#e8ecf4" }}>{splashState.message}</div>
+          {splashState.detail && (
+            <div style={{ fontSize: 11.5, color: "#9aa5b5", maxWidth: 380, textAlign: "center" }}>
+              {splashState.detail}
+            </div>
+          )}
+          <div
+            style={{
+              width: 220,
+              height: 4,
+              borderRadius: 999,
+              background: "rgba(255,255,255,0.08)",
+              overflow: "hidden",
+              marginTop: 6,
+            }}
+          >
+            <div
+              style={{
+                width: "48%",
+                height: "100%",
+                background: "linear-gradient(90deg, #65d621, #8cff3a)",
+                borderRadius: 999,
+              }}
+            />
+          </div>
+          <button
+            className="btn-ghost-dank btn-xs"
+            style={{ marginTop: 8, opacity: 0.7 }}
+            onClick={() => setSplashState((s) => ({ ...s, open: false }))}
+          >
+            Skip
+          </button>
         </div>
       )}
 

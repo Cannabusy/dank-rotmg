@@ -86,6 +86,10 @@ static float g_refreshInterval = 0.1f;  // 100 ms
 static bool g_showAimOverlay = false;
 static bool g_endgameOverlay = false;
 static bool g_aoeDangerOverlay = false;
+static bool g_tileIndicatorEnabled = false;
+static bool g_tileIndicatorShowDamage = true;
+static bool g_tileIndicatorShowSlow = true;
+static int  g_tileIndicatorRadius = 10;
 
 struct WalkWaypoint { float x, y; };
 static std::vector<WalkWaypoint> g_walkPath;
@@ -932,14 +936,18 @@ void TestTAB::Tick(bool menuVisible)
             }
         }
 
-        if (g_aoeDangerOverlay) {
+        if (g_tileIndicatorEnabled) {
             const float px = (cs.playerX != 0.f || cs.playerY != 0.f) ? cs.playerX : camX;
             const float py = (cs.playerX != 0.f || cs.playerY != 0.f) ? cs.playerY : camY;
             const int ptx = static_cast<int>(floorf(px));
             const int pty = static_cast<int>(floorf(py));
-            for (int ty = pty - 9; ty <= pty + 9; ++ty) {
-                for (int tx = ptx - 9; tx <= ptx + 9; ++tx) {
-                    if (!WorldTAB::IsDamagingTile(tx, ty)) continue;
+            const int rad = std::clamp(g_tileIndicatorRadius, 4, 20);
+            for (int ty = pty - rad; ty <= pty + rad; ++ty) {
+                for (int tx = ptx - rad; tx <= ptx + rad; ++tx) {
+                    const bool isDmg = g_tileIndicatorShowDamage && WorldTAB::IsTileDamagingLive(tx, ty);
+                    const float tSpd = g_tileIndicatorShowSlow ? WorldTAB::GetTileSpeed(tx, ty) : 0.f;
+                    const bool isSlow = g_tileIndicatorShowSlow && (tSpd > 0.f && tSpd < 0.99f);
+                    if (!isDmg && !isSlow) continue;
                     float sx0, sy0, sx1, sy1, sx2, sy2, sx3, sy3;
                     if (W2S((float)tx, (float)ty, sx0, sy0, camX, camY, angleRad, zoom, cx, cy)
                         && W2S((float)(tx + 1), (float)ty, sx1, sy1, camX, camY, angleRad, zoom, cx, cy)
@@ -947,12 +955,16 @@ void TestTAB::Tick(bool menuVisible)
                         && W2S((float)tx, (float)(ty + 1), sx3, sy3, camX, camY, angleRad, zoom, cx, cy))
                     {
                         ImVec2 quad[4] = { ImVec2(sx0, sy0), ImVec2(sx1, sy1), ImVec2(sx2, sy2), ImVec2(sx3, sy3) };
-                        dl->AddConvexPolyFilled(quad, 4, IM_COL32(255, 70, 40, 55));
-                        dl->AddPolyline(quad, 4, IM_COL32(255, 95, 50, 150), ImDrawFlags_Closed, 1.2f);
+                        const ImU32 fillCol = isDmg ? IM_COL32(255, 65, 40, 55) : IM_COL32(255, 195, 45, 45);
+                        const ImU32 lineCol = isDmg ? IM_COL32(255, 95, 50, 165) : IM_COL32(255, 210, 65, 145);
+                        dl->AddConvexPolyFilled(quad, 4, fillCol);
+                        dl->AddPolyline(quad, 4, lineCol, ImDrawFlags_Closed, 1.2f);
                     }
                 }
             }
+        }
 
+        if (g_aoeDangerOverlay) {
             if (!FeatureState::GetInSafeZone()) {
                 static std::vector<WorldAoe> s_aoeDrawBuf;
                 AoeTracking::CopyActiveForDraw(s_aoeDrawBuf);
@@ -1874,6 +1886,10 @@ namespace TestTAB {
     void SetShowAimOverlay(bool enabled) { g_showAimOverlay = enabled; }
     void SetEndgameOverlay(bool enabled) { g_endgameOverlay = enabled; }
     void SetAoeDangerOverlay(bool enabled) { g_aoeDangerOverlay = enabled; }
+    void SetTileIndicatorEnabled(bool enabled) { g_tileIndicatorEnabled = enabled; }
+    void SetTileIndicatorShowDamage(bool enabled) { g_tileIndicatorShowDamage = enabled; }
+    void SetTileIndicatorShowSlow(bool enabled) { g_tileIndicatorShowSlow = enabled; }
+    void SetTileIndicatorRadius(int radiusTiles) { g_tileIndicatorRadius = std::clamp(radiusTiles, 4, 20); }
     
     bool IsDamagingPosition(float cx, float cy) {
         int x0 = static_cast<int>(floorf(cx - kPlayerChebyshevScale));

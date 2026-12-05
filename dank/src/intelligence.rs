@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const LOOT_SPACING_FLOOR_MS: u64 = 80;
-pub const LOOT_SPACING_CEIL_MS: u64 = 350;
+pub const LOOT_SPACING_FLOOR_MS: u64 = 40;
+pub const LOOT_SPACING_CEIL_MS: u64 = 150;
 pub const LOOT_RTT_FALLBACK_MS: u64 = 100;
 
 static POLICY_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -215,7 +215,7 @@ impl LootTransactionGate {
             }
             self.demoted_targets_until_ms.remove(&target_id);
         }
-        let timeout_ms = (rtt_ms * 2).max(250);
+        let timeout_ms = (rtt_ms * 2).max(140);
         if let Some(op) = &self.in_flight {
             if now_ms.saturating_sub(op.sent_at_ms) < timeout_ms {
                 return None;

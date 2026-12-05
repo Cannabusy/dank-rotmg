@@ -25,10 +25,11 @@ enum class Use {
     FallBack,   // locked enemy not in the snapshot: normal selection
 };
 
-inline Use Decide(const EnemyTracker::LockInfo& lock, bool shootInvulnerable)
+inline Use Decide(const EnemyTracker::LockInfo& lock, bool shootInvulnerable, bool shootStasis = true)
 {
     if (!EnemyTracker::Engages(lock)) return Use::FallBack;
     if (lock.state == EnemyTracker::LockState::Invulnerable && !shootInvulnerable) return Use::Hold;
+    if (lock.state == EnemyTracker::LockState::Stasis && !shootStasis) return Use::Hold;
     return Use::Aim;
 }
 

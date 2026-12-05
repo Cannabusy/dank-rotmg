@@ -17,6 +17,7 @@
 #include "features/combat/enemytracker/LockLiveness.h"
 #include "features/movement/collider/PlayerCollider.h"
 #include "features/movement/nav/Collision.h"
+#include "features/movement/nav/Speed.h"
 #include "features/movement/sensors/TileSensor.h"
 #include "gui/tabs/TestTAB.h"
 #include "gui/tabs/WorldTAB.h"
@@ -1400,6 +1401,14 @@ bool WallsClear(float worldX, float worldY)
 bool StepClear(float ax, float ay, float bx, float by)
 {
     return Movement::Collision::StepClear(LiveSquareFlags, ax, ay, bx, by);
+}
+
+float TileSpeedAt(float worldX, float worldY)
+{
+    if (!Movement::TileSensor::IsFinitePoint(worldX, worldY)) return 1.f;
+    const int tx = static_cast<int>(std::floor(worldX));
+    const int ty = static_cast<int>(std::floor(worldY));
+    return Movement::Speed::TileFactor(WorldTAB::GetTileSpeed(tx, ty));
 }
 
 bool CanOccupy(float worldX, float worldY, bool safeWalk)

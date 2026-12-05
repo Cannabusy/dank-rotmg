@@ -525,7 +525,14 @@ async fn handle_connection(client: TcpStream, app: AppHandle) -> io::Result<()> 
         loop {
             let n = tokio::select! {
                 res = server_read.read(&mut buf) => match res {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => {
+                        crate::dlog!("[proxy] s2c server_read EOF (0 bytes)");
+                        break;
+                    }
+                    Err(e) => {
+                        crate::dlog!("[proxy] s2c server_read error: {e}");
+                        break;
+                    }
                     Ok(n) => n,
                 },
                 Some(cmd) = chat_rx.recv() => {
@@ -599,6 +606,7 @@ async fn handle_connection(client: TcpStream, app: AppHandle) -> io::Result<()> 
                     *AUTO_RECONNECT_ARMED_UNTIL.lock().unwrap() = Some(std::time::Instant::now() + std::time::Duration::from_secs(8));
                     let mut guard = c2s_for_escape.lock().await;
                     let pkt = guard.1.build_escape_packet();
+                    crate::dlog!("[pkt-log C→S (proxy)] id=105 (ESCAPE auto-nexus) len={}", pkt.len());
                     let _ = guard.0.write_all(&pkt).await;
                 }
                 if !loot_swaps.is_empty() || !ability_uses.is_empty() {
@@ -613,7 +621,10 @@ async fn handle_connection(client: TcpStream, app: AppHandle) -> io::Result<()> 
                         }
                         for req in &ability_uses {
                             if let Some(pkt) = guard.1.build_use_item_packet(req, player_id) {
-                                crate::dlog!("[pkt-log C→S (proxy)] id=13 (USEITEM) len={}", pkt.len());
+                                crate::dlog!(
+                                    "[pkt-log C→S (proxy)] id=13 (USEITEM) len={} slot={} item={} pos=({:.2},{:.2})",
+                                    pkt.len(), req.slot, req.item_id, req.x, req.y
+                                );
                                 let _ = guard.0.write_all(&pkt).await;
                             }
                         }
@@ -634,7 +645,14 @@ async fn handle_connection(client: TcpStream, app: AppHandle) -> io::Result<()> 
         loop {
             let n = tokio::select! {
                 res = client_read.read(&mut buf) => match res {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => {
+                        crate::dlog!("[proxy] c2s client_read EOF (0 bytes)");
+                        break;
+                    }
+                    Err(e) => {
+                        crate::dlog!("[proxy] c2s client_read error: {e}");
+                        break;
+                    }
                     Ok(n) => n,
                 },
                 _ = async {
@@ -647,7 +665,9 @@ async fn handle_connection(client: TcpStream, app: AppHandle) -> io::Result<()> 
                     *AUTO_RECONNECT_ARMED_UNTIL.lock().unwrap() = Some(std::time::Instant::now() + std::time::Duration::from_secs(8));
                     let mut guard = c2s_writer.lock().await;
                     let pkt = guard.1.build_escape_packet();
-                    if guard.0.write_all(&pkt).await.is_err() {
+                    crate::dlog!("[pkt-log C→S (proxy)] id=105 (ESCAPE dll-notify) len={}", pkt.len());
+                    if let Err(e) = guard.0.write_all(&pkt).await {
+                        crate::dlog!("[proxy] c2s write error on escape: {e}");
                         break;
                     }
                     continue;
@@ -689,7 +709,8 @@ async fn handle_connection(client: TcpStream, app: AppHandle) -> io::Result<()> 
                 record_packet_latency_us(t0.elapsed().as_micros() as u64);
                 C2S_CHUNKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if !out.is_empty() {
-                    if guard.0.write_all(&out).await.is_err() {
+                    if let Err(e) = guard.0.write_all(&out).await {
+                        crate::dlog!("[proxy] c2s server_write error: {e}");
                         break;
                     }
                 }
@@ -714,6 +735,7 @@ async fn handle_connection(client: TcpStream, app: AppHandle) -> io::Result<()> 
         let mut s = state.inner.lock().unwrap();
         s.proxy_player = None;
     }
+    crate::dlog!("[proxy] connection closed");
     eprintln!("[proxy] connection closed");
 
     Ok(())
@@ -1673,16 +1695,19 @@ fn process_server_events(
                 loot_swaps.push(req.clone());
             }
             ParsedEvent::UseAbility(req) => {
-                if req.slot == 1 {
-                    ability_uses.push(req.clone());
-                } else if let Some(state) = app.try_state::<AppState>() {
+                let mut sent_via_dll = false;
+                if let Some(state) = app.try_state::<AppState>() {
                     let s = state.inner.lock().unwrap();
                     if s.dll_connected {
                         if let Some(bridge) = s.bridge.clone() {
                             let spec = format!("{},{:.3},{:.3}", req.slot, req.x, req.y);
                             let _ = bridge.send_feature_value("useSlotTargeted", &serde_json::json!(spec));
+                            sent_via_dll = true;
                         }
                     }
+                }
+                if !sent_via_dll && req.slot == 1 {
+                    ability_uses.push(req.clone());
                 }
             }
             ParsedEvent::TriggerKeybind(key) => {

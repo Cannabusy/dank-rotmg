@@ -17,7 +17,8 @@ struct Entry {
     float   x, y;
     int32_t hp, maxHp;
     float   vx, vy;          // tiles/ms; 0 until first velocity sample
-    bool    isInvulnerable;  // XML <Invincible/> flag
+    bool    isInvulnerable;  // XML <Invincible/> flag or Invincible/Invulnerable condition
+    bool    isStasis;        // Stasis condition (bit 21)
     bool    hasHealthBar;    // false for walls/destructibles (noHealthBar)
     bool    isScenery;       // static object with no projectile definitions
     float   shotRangeTiles;  // longest projectile reach of this TYPE (tiles); 0 = none / unreadable

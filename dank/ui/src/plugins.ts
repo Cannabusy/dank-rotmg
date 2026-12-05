@@ -57,12 +57,13 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
       { key: "autoAimIgnoreWalls", label: "Skip walls", hint: "Skips entities without health bars such as walls and pillars.", type: "boolean", default: true },
       { key: "autoAimIgnoreScenery", label: "Skip breakables", hint: "Skips non-shooting scenery and breakable objects.", type: "boolean", default: true },
       { key: "autoAimIgnoreCubes", label: "Skip Cubes", hint: "Skips Cube enemies to preserve the Friend of the Cubes fame bonus.", type: "boolean", default: false },
-      { key: "autoAimShootInvulnerable", label: "Aim invuln", hint: "Allows aiming at enemies while they are invulnerable or in stasis.", type: "boolean", default: false },
+      { key: "autoAimShootInvulnerable", label: "Aim invuln", hint: "Allows aiming at enemies while they are invulnerable or invincible.", type: "boolean", default: false },
+      { key: "autoAimShootStasis", label: "Aim stasis", hint: "Allows aiming at enemies while they are in stasis (useful for bosses).", type: "boolean", default: true },
       { key: "autoAimShootWhileStealthed", label: "Shoot stealthed", hint: "Keeps firing even while your character is invisible/stealthed.", type: "boolean", default: true },
       { key: "projectileNoclipEnabled", label: "Proj noclip", hint: "Allows shots to pass through obstacles client-side.", type: "boolean", default: false },
       { key: "autoAimShowTargetOverlay", label: "Target reticle", hint: "Draws a reticle and line on your current Auto-Aim target.", type: "boolean", default: true },
-      { key: "autoAimMouseBoundingEnabled", label: "Mouse bounding", hint: "Only targets enemies within the configured radius of your mouse cursor.", type: "boolean", default: true, advanced: true },
-      { key: "autoAimMouseBoundingRange", label: "Mouse bounding range", hint: "Maximum distance (in tiles) from your cursor to acquire a target.", type: "range", default: 4, min: 0.5, max: 25, step: 0.5, advanced: true },
+      { key: "autoAimMouseBoundingEnabled", label: "Mouse bounding", hint: "Only targets enemies within the configured radius of your mouse cursor.", type: "boolean", default: false, advanced: true },
+      { key: "autoAimMouseBoundingRange", label: "Mouse bounding range", hint: "Maximum distance (in tiles) from your cursor to acquire a target.", type: "range", default: 8, min: 0.5, max: 25, step: 0.5, advanced: true },
       { key: "autoAimRangeLeadBias", label: "Extra lead range", hint: "Extra tiles added past weapon range when predicting moving targets.", type: "range", default: 1, min: 0, max: 5, step: 0.25, advanced: true },
     ],
   },
@@ -72,7 +73,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     settings: [],
   },
   {
-    id: "auto-dodge", name: "Auto Dodge", category: "Combat", enabled: false, implType: "dll",
+    id: "auto-dodge", name: "Auto Dodge", category: "Combat", enabled: true, implType: "dll",
     description: "Automatically dodges incoming projectiles using multiple algorithms.",
     settings: [
       { key: "autoDodgeMode", label: "Dodge mode", hint: "Selects the active dodge solver. Unified (RE++ x PJDodge) runs async and is recommended.", type: "select", default: "7", options: ["Off", "RE-Plus", "RE-Sim (Grid)", "RE-Sim (Quadtree)", "zDodge", "RE++", "PJDodge", "Unified (RE++ x PJDodge)"] },
@@ -201,7 +202,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     ],
   },
   {
-    id: "hitless", name: "Hitless", category: "Defense", enabled: false, implType: "proxy",
+    id: "hitless", name: "Hitless", category: "Defense", enabled: true, implType: "proxy",
     description: "Drops outbound bullet hit packets (AoE and ground damage still apply server-side).",
     settings: [],
   },
@@ -249,7 +250,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     ],
   },
   {
-    id: "auto-loot", name: "Auto Loot", category: "Utility", enabled: false, implType: "proxy",
+    id: "auto-loot", name: "Auto Loot", category: "Utility", enabled: true, implType: "proxy",
     description: "Automatically loots matching bags & consumables.",
     settings: [
       { key: "_ui_minWeaponTier", label: "Minimum Weapon Tier", hint: "Minimum equipment tier to auto-loot automatically. Lower tiers are ignored.", type: "number", default: 14, min: 0, max: 14, step: 1, section: "Minimum Item Tiers" },
@@ -268,6 +269,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
       { key: "_ui_onlyNeededStatPots", label: "Only loot needed stat pots", hint: "Skips stat potions for stats already maxed on your active character.", type: "boolean", default: false, visibleWhen: { key: "_ui_lootStatPots", value: true }, section: "Loot Filters & Options" },
       { key: "_ui_lootEggs", label: "Loot Eggs", hint: "Controls loot eggs behavior during bag scanning and pickup.", type: "boolean", default: false, section: "Loot Filters & Options" },
       { key: "_ui_stackConsumables", label: "Stack Consumables into Quick Slots", hint: "Controls stack consumables into quick slots behavior during bag scanning and pickup.", type: "boolean", default: true, section: "Loot Filters & Options" },
+      { key: "_ui_swapLoot", label: "Swap lower-priority loot when full", hint: "When inventory and backpack are full, swaps out lower-priority items (e.g. HP/MP pots) for stat pots, UTs, and STs.", type: "boolean", default: false, section: "Loot Filters & Options" },
       { key: "_ui_lootWishlist", label: "Wishlist (comma-separated names or IDs)", hint: "Controls wishlist (comma-separated names or ids) behavior during bag scanning and pickup.", type: "text", default: "", section: "Loot Filters & Options" },
       { key: "_ui_lootBlacklist", label: "Blacklist (comma-separated names or IDs)", hint: "Controls blacklist (comma-separated names or ids) behavior during bag scanning and pickup.", type: "text", default: "", section: "Loot Filters & Options" },
       { key: "_ui_walkToBagLoot", label: "Walk to filtered loot bags", hint: "Controls walk to filtered loot bags behavior during bag scanning and pickup.", type: "boolean", default: false, section: "Walk-to-Bag Pathfinding" },
@@ -276,21 +278,21 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
   },
   // ═══════════════ MOVEMENT ═══════════════
   {
-    id: "collider", name: "Collider", category: "Movement", enabled: false, implType: "dll",
+    id: "collider", name: "Collider", category: "Movement", enabled: true, implType: "dll",
     description: "Shrink collision radius for tighter dodge movement.",
     settings: [
       { key: "colliderMultiplier", label: "Radius multiplier", hint: "Configures radius multiplier for collider.", type: "range", default: 0.5, min: 0, max: 1, step: 0.05 },
     ],
   },
   {
-    id: "noclip", name: "Wall NoClip", category: "Movement", enabled: false, implType: "dll",
+    id: "noclip", name: "Wall NoClip", category: "Movement", enabled: true, implType: "dll",
     description: "Walk through walls with a 16s grace window (ensure tiles are rendered first).",
     settings: [
       { key: "playerNoclipActive", label: "Active", hint: "Allows walking through solid wall colliders inside already-rendered chunks.", type: "boolean", default: true },
     ],
   },
   {
-    id: "speed-hack", name: "Speed / Slow", category: "Movement", enabled: false, implType: "dll",
+    id: "speed-hack", name: "Speed / Slow", category: "Movement", enabled: true, implType: "dll",
     description: "Scale movement speed (>1.0x speedhack) or hold Shift to slow-walk for tight micro-dodging.",
     settings: [
       { key: "speedHackMult", label: "Speed mult", hint: "Speed multiplier (1.0x-2.0x). Use Hold Shift to slow-walk. WARNING: >1.35x risks rubberbanding or DC.", type: "range", default: 1.0, min: 1.0, max: 2.0, step: 0.05 },
@@ -299,12 +301,12 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     ],
   },
   {
-    id: "safe-walk", name: "Safe Walk", category: "Movement", enabled: false, implType: "dll",
+    id: "safe-walk", name: "Safe Walk", category: "Movement", enabled: true, implType: "dll",
     description: "Treat damaging ground hazards (Lava, Evil Water, etc.) as impassable during dodge/navigation.",
     settings: [],
   },
   {
-    id: "follow", name: "Auto Follow", category: "Movement", enabled: false, implType: "hybrid",
+    id: "follow", name: "Auto Follow", category: "Movement", enabled: true, implType: "hybrid",
     description: "Follow a named player using the DLL A* navigator (or /follow <name> in chat).",
     settings: [
       { key: "followEntityName", label: "Target player", hint: "Exact or partial player name to follow. Leave blank or use /follow in chat to stop.", type: "text", default: "" },
@@ -348,21 +350,21 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     ],
   },
   {
-    id: "fps-setter", name: "FPS Cap", category: "Visual", enabled: false, implType: "dll",
+    id: "fps-setter", name: "FPS Cap", category: "Visual", enabled: true, implType: "dll",
     description: "Override game target framerate.",
     settings: [
       { key: "targetFrameRate", label: "Target FPS (-1=uncapped)", hint: "Configures target fps (-1=uncapped) for fps-setter.", type: "number", default: -1, min: -1, max: 300, step: 1 },
     ],
   },
   {
-    id: "glow", name: "Glow", category: "Visual", enabled: false, implType: "proxy",
+    id: "glow", name: "Glow", category: "Visual", enabled: true, implType: "proxy",
     description: "Custom player glow color via stat rewriting.",
     settings: [
       { key: "_ui_glowColor", label: "Glow color", hint: "Configures glow color for glow.", type: "select", default: "0", options: ["Red", "Purple", "Aqua", "Green", "Yellow", "Orange", "Blue", "Pink"] },
     ],
   },
   {
-    id: "big-loot-bags", name: "Big Bags", category: "Visual", enabled: false, implType: "proxy",
+    id: "big-loot-bags", name: "Big Bags", category: "Visual", enabled: true, implType: "proxy",
     description: "Scale loot bag sprite sizes by bag tier.",
     settings: [
       { key: "_ui_bagScale", label: "Bag scale (%)", hint: "Configures bag scale (%) for big-loot-bags.", type: "range", default: 175, min: 100, max: 300, step: 5 },
@@ -370,17 +372,26 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     ],
   },
   {
-    id: "endgame-callouts", name: "Callouts", category: "Visual", enabled: false, implType: "dll",
+    id: "endgame-callouts", name: "Callouts", category: "Visual", enabled: true, implType: "dll",
     description: "Highlight O3 Sanctuary Monuments, Leucoryx Counters, and Treasurer Gemsbok on screen.",
     settings: [],
   },
   {
-    id: "aoe-danger", name: "AoE Danger", category: "Visual", enabled: false, implType: "dll",
-    description: "Highlight damaging ground tiles and enemy AoE blast zones with countdown rings.",
+    id: "aoe-danger", name: "AoE Danger", category: "Visual", enabled: true, implType: "dll",
+    description: "Highlight enemy AoE blast zones with countdown rings.",
     settings: [],
   },
   {
-    id: "spoofing", name: "Spoofing", category: "Visual", enabled: false, implType: "proxy",
+    id: "tile-indicator", name: "Tile Indicator", category: "Visual", enabled: true, implType: "dll",
+    description: "Highlights unsafe ground tiles (damaging terrain, slow sand, spider webs) around your character.",
+    settings: [
+      { key: "tileIndicatorShowDamage", label: "Show damaging tiles", hint: "Draws a red-orange overlay on ground tiles that deal damage.", type: "boolean", default: true },
+      { key: "tileIndicatorShowSlow", label: "Show slow tiles (sand / webs)", hint: "Draws an amber overlay on ground tiles that reduce movement speed.", type: "boolean", default: true },
+      { key: "tileIndicatorRadius", label: "Scan radius (tiles)", hint: "Radius around your character to highlight unsafe tiles.", type: "range", default: 10, min: 4, max: 20, step: 1 },
+    ],
+  },
+  {
+    id: "spoofing", name: "Spoofing", category: "Visual", enabled: true, implType: "proxy",
     description: "Override display name, stars, guild, skin, pet, cosmetics.",
     settings: [
       { key: "_ui_spoofName", label: "Spoof name", hint: "Client-side visual/chat override for spoof name. WARNING: local display only.", type: "boolean", default: false },
@@ -417,7 +428,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     ],
   },
   {
-    id: "anti-lag", name: "Anti-Lag", category: "Network", enabled: false, implType: "proxy",
+    id: "anti-lag", name: "Anti-Lag", category: "Network", enabled: true, implType: "proxy",
     description: "Hide other players, pets, particles, and visuals to reduce lag.",
     settings: [
       { key: "_ui_hideOtherPlayers", label: "Hide other characters", hint: "Suppresses other player sprites for higher FPS in crowded runs.", type: "boolean", default: false },
@@ -436,7 +447,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
   },
   // ═══════════════ UTILITY ═══════════════
   {
-    id: "portal-tools", name: "Portal Tools", category: "Utility", enabled: false, implType: "proxy",
+    id: "portal-tools", name: "Portal Tools", category: "Utility", enabled: true, implType: "proxy",
     description: "Big portal scaling, despawn timers, and rare portal auto-callouts.",
     settings: [
       { key: "_ui_bigPortals", label: "Scale portal sprites", hint: "Enlarges dungeon and realm portals in-game.", type: "boolean", default: true },
@@ -445,14 +456,14 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     ],
   },
   {
-    id: "dungeon-tp", name: "Dungeon TP", category: "Utility", enabled: false, implType: "proxy",
+    id: "dungeon-tp", name: "Dungeon TP", category: "Utility", enabled: true, implType: "proxy",
     description: "Automatically teleport to matching dungeon callouts in chat.",
     settings: [
       { key: "_ui_autoTpFilter", label: "Keywords (comma-separated)", hint: "Matches dungeon callout messages before auto-teleporting.", type: "text", default: "shatters,o3,cult,void,fungal,nest" },
     ],
   },
   {
-    id: "auto-recon", name: "Auto Recon", category: "Utility", enabled: false, implType: "proxy",
+    id: "auto-recon", name: "Auto Recon", category: "Utility", enabled: true, implType: "proxy",
     description: "Automatically rejoin your last dungeon after Auto-Nexus (or use /recon).",
     settings: [],
   },
@@ -473,7 +484,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     ],
   },
   {
-    id: "anti-afk", name: "Anti-AFK", category: "Utility", enabled: false, implType: "proxy",
+    id: "anti-afk", name: "Anti-AFK", category: "Utility", enabled: true, implType: "proxy",
     description: "Nudges your character slightly when idle to prevent server AFK kicks.",
     settings: [
       { key: "_ui_antiAfkIntervalSec", label: "Idle trigger (seconds)", hint: "Configures idle trigger (seconds) for anti-afk.", type: "range", default: 240, min: 60, max: 600, step: 30 },
@@ -481,7 +492,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
   },
   // ═══════════════ DEBUG ═══════════════
   {
-    id: "admin", name: "Admin", category: "Debug", enabled: false, implType: "dll",
+    id: "admin", name: "Admin", category: "Debug", enabled: true, implType: "dll",
     description: "Debug overlays, IL2CPP metadata dumping, and DLL management.",
     settings: [
       { key: "xdodgeDrawProjPred", label: "Draw proj predictions", hint: "Draws predicted projectile trajectories on the in-game overlay.", type: "boolean", default: false },
@@ -492,7 +503,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     ],
   },
   {
-    id: "damage-sniffer", name: "DPS Meter", category: "Debug", enabled: false, implType: "proxy",
+    id: "damage-sniffer", name: "DPS Meter", category: "Debug", enabled: true, implType: "proxy",
     description: "Log and analyze incoming/outgoing damage, Soulbound progress, and Boss HP% phases.",
     settings: [
       { key: "_ui_logHits", label: "Log hits", hint: "Writes incoming hit damage events to the DankRealm log.", type: "boolean", default: false },
@@ -501,12 +512,12 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     ],
   },
   {
-    id: "packet-logger", name: "Packet Log", category: "Debug", enabled: false, implType: "proxy",
+    id: "packet-logger", name: "Packet Log", category: "Debug", enabled: true, implType: "proxy",
     description: "Log all packets and unknown packet IDs for R&D.",
     settings: [
       { key: "_ui_logServer", label: "Log server", hint: "Logs incoming S->C packet IDs and sizes.", type: "boolean", default: true },
-      { key: "_ui_logClient", label: "Log client", hint: "Logs outgoing C->S packet IDs and sizes.", type: "boolean", default: false },
-      { key: "_ui_packetDumpHex", label: "Dump decrypted hex & ASCII", hint: "Includes full decrypted payload hex/ASCII dumps (heavy I/O — enable only while inspecting packets).", type: "boolean", default: false },
+      { key: "_ui_logClient", label: "Log client", hint: "Logs outgoing C->S packet IDs and sizes.", type: "boolean", default: true },
+      { key: "_ui_packetDumpHex", label: "Dump decrypted hex & ASCII", hint: "Includes full decrypted payload hex/ASCII dumps (heavy I/O — enable only while inspecting packets).", type: "boolean", default: true },
       { key: "_ui_recordBehavior", label: "Record behavior corpus (JSONL)", hint: "Records schema-versioned (ctx, action, dt) JSONL events for offline profile distillation. Zero credentials logged.", type: "boolean", default: false },
     ],
   },

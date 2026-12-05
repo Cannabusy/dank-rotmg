@@ -245,6 +245,8 @@ namespace RuntimeOffsets {
     //   Stasis (bit 21, frozen + immune), Invincible (bit 23), Invulnerable (bit 24).
     // Confirmed from Flash client: condition_ applies to all GameObjects incl. enemies.
     bool MapObjectConditionsMakeUntargetable(uint32_t word0, uint32_t word1);
+    bool MapObjectConditionsAreInvulnerable(uint32_t word0, uint32_t word1);
+    bool MapObjectConditionsAreStasis(uint32_t word0, uint32_t word1);
 
     // ── Player fields (textures on LKHPPBEGNOM; the rest FKALGHJIADI) ───────
     extern uint32_t Tex1;             // BAEKCAIIKNO   texture 1 (stat 32), LKHPPBEGNOM, fallback 0x25C

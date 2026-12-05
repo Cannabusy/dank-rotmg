@@ -57,7 +57,12 @@ DWORD WINAPI SecurityWatcherThread(LPVOID)
  return 0;
 #else
  while (hUnloadEvent) {
-  if (IsDebuggerDetected() || HasAnalysisModulesLoaded()) {
+  const bool dbg = IsDebuggerDetected();
+  const bool mod = !dbg && HasAnalysisModulesLoaded();
+  if (dbg || mod) {
+   DbgFileLogWrite(dbg
+    ? "[SecurityWatcher] Debugger detected — triggering DLL unload."
+    : "[SecurityWatcher] Analysis module detected — triggering DLL unload.");
    SetEvent(hUnloadEvent);
    return 0;
   }
@@ -166,6 +171,8 @@ DWORD WINAPI UnloadWatcherThread(LPVOID lpParam)
  if (!eventHandle) return 0;
 
  if (WaitForSingleObject(eventHandle, INFINITE) == WAIT_OBJECT_0) {
+  DbgFileLogWrite("[UnloadWatcher] Unload signal received — shutting down bridge and unhooking.");
+  IpcBridge_RequestShutdown();
 #ifdef _DEBUG
   std::cout << "\n[INFO]  Unload signal received, exiting..." << std::endl;
 #endif

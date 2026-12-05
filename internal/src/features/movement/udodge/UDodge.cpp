@@ -1003,6 +1003,7 @@ void Tick(void* player, float px, float py, float dt)
     const Movement::Collision::Rule collisionRule = Movement::Collision::GetRule();
     in.env.rule = collisionRule;
     in.env.stepClear = &Sensors::StepClear;
+    in.env.tileSpeed = &Sensors::TileSpeedAt;
     in.map = &g_map;
 
     // in.stepTiles IS the per-tick move budget (tilesPerSec × kServerTickSec).

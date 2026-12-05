@@ -70,7 +70,31 @@ struct Cand {
     // kSolveStandoffBand when nothing is near, i.e. "no standoff penalty". SCORE
     // only (kSolveStandoffW); never gates admission.
     float enemyGap = kSolveStandoffBand;
+    // Ground <Speed> factor at pos (1.0 = normal, < 1.0 = slow tile such as sand/web).
+    float tileFactor = 1.f;
 };
+
+float TileFactorAt(const MapInput& in, Vec2 p)
+{
+    if (!in.env.tileSpeed) return 1.f;
+    const float f = in.env.tileSpeed(p.x, p.y);
+    return (std::isfinite(f) && f > 0.05f && f < 5.f) ? f : 1.f;
+}
+
+// Effective player speed (tiles/ms) along the step from `from` to `to`,
+// accounting for ground <Speed> modifiers (sand, spider webs, speedy tiles).
+float EffectiveStepSpeed(const MapInput& in, Vec2 from, Vec2 to)
+{
+    if (!in.env.tileSpeed || in.speed <= 0.f) return in.speed;
+    const float f0 = TileFactorAt(in, from);
+    if (LenSq(Sub(to, from)) <= 1e-8f) return in.speed;
+    const Vec2 mid{ 0.5f * (from.x + to.x), 0.5f * (from.y + to.y) };
+    const float fm = TileFactorAt(in, mid);
+    const float f1 = TileFactorAt(in, to);
+    const float harm = 3.f / (1.f / f0 + 1.f / fm + 1.f / f1);
+    const float baseSpeed = in.speed / f0;
+    return std::max(1e-5f, baseSpeed * harm);
+}
 
 // Dominant projectile TRAVEL AXIS near the player. Using (player-lane.anchor)
 // made the axis rotate as the player retreated, so running away could reinforce
@@ -317,6 +341,10 @@ float ScoreCand(const Cand& c, Vec2 player, const Goal& goal,
     if (c.soft > 0.f)
         score -= std::min(kSolvePendingW * c.soft, kSolvePendingMax);
 
+    // Slow-tile soft penalty: prefer normal-speed ground over sand/spider webs when equally safe.
+    if (c.tileFactor < 0.99f)
+        score -= kSolveSlowTileW * (1.f - c.tileFactor);
+
     // Stand bias: when standing still is safe and nothing is clearly better,
     // hold (minimal disruption) instead of twitching off a safe stand.
     if (c.stand) score += kSolveStandBias;
@@ -421,6 +449,7 @@ void Evaluate(const MapInput& in, const StandoffSet& so, Cand* c, int n)
         c[i].soft = Core::PendingZoneCost(in, c[i].pos);   // finding G-2 (score only, never a filter)
         c[i].safe = c[i].occOk && c[i].clr >= kULatencyPad;
         c[i].enemyGap = StandoffGap(so, c[i].pos);         // score only, never a filter
+        c[i].tileFactor = TileFactorAt(in, c[i].pos);
     }
 }
 
@@ -488,7 +517,8 @@ bool IsDurablePocketTemporal(const MapInput& in, const Core::Temporal::Ctx& ctx,
     // arrival; demanding the full horizon there is what made the dodge refuse to
     // enter shot-wall rooms it is supposed to weave through.
     const float dwellMs = isStand ? Core::Temporal::kHorizonMs : kUDwellMs;
-    return Core::Temporal::PathClear(ctx, in.player, in.speed, p, dwellMs);
+    const float effSpeed = isStand ? in.speed : EffectiveStepSpeed(in, in.player, p);
+    return Core::Temporal::PathClear(ctx, in.player, effSpeed, p, dwellMs);
 }
 
 } // namespace
@@ -900,8 +930,9 @@ void Solve(const MapInput& in, float moveBudgetTiles, const Goal& goal,
         if (!instSafe && !Core::ZonePathClear(in, in.player, cands[i].pos)) continue;
         // One march supplies both the mandatory transit/dwell safety answer
         // and the durability score. A spatial pass cannot override a collision.
-        const float ttd = Core::Temporal::TimeToDanger(ctx, in.player, in.speed, cands[i].pos);
-        if (!Core::Temporal::DwellClear(in.player, in.speed, cands[i].pos, ttd)) continue;
+        const float effSpeed = EffectiveStepSpeed(in, in.player, cands[i].pos);
+        const float ttd = Core::Temporal::TimeToDanger(ctx, in.player, effSpeed, cands[i].pos);
+        if (!Core::Temporal::DwellClear(in.player, effSpeed, cands[i].pos, ttd)) continue;
         const bool tempSafe = !instSafe; // threading classification for scoring only
         // Durability recorded on the candidate itself (not just the scored copy) so
         // the winner can report it — same basis for the stand and for every step.
@@ -992,13 +1023,20 @@ void Solve(const MapInput& in, float moveBudgetTiles, const Goal& goal,
             !OccupancyPathClear(in, in.player, cands[i].pos) ||
             !Core::ZoneEscapePathClear(in, in.player, cands[i].pos)) continue;
         const bool endHazard = in.settings.safeWalk && DamagingAt(in, cands[i].pos);
-        const float safeTime = Core::Temporal::TimeToDanger(ctx, in.player, in.speed,
+        const float effSpeed = EffectiveStepSpeed(in, in.player, cands[i].pos);
+        const float safeTime = Core::Temporal::TimeToDanger(ctx, in.player, effSpeed,
                                                           cands[i].pos, kUDwellMs);
-        const float candDmg = Core::Temporal::EstimateDwellDamage(ctx, in.player, in.speed,
+        const float candDmg = Core::Temporal::EstimateDwellDamage(ctx, in.player, effSpeed,
                                                                   cands[i].pos, kUDwellMs)
                             + (endHazard ? 120.f : 0.f);
         float val = cands[i].clr - candDmg * 0.05f;
         if (endHazard) val -= 50.f;
+        if (cands[i].tileFactor < 0.99f)
+            val -= kSolveSlowTileW * (1.f - cands[i].tileFactor);
+        if (cands[i].enemyGap < kSolveStandoffBand) {
+            const float t = 1.f - cands[i].enemyGap / kSolveStandoffBand;
+            val -= kSolveStandoffW * t * t;
+        }
         if (pocketFound) {
             const float prog = playerToPocket - Len(Sub(cands[i].pos, pocketPos));
             val += kSolveFallbackPocketW * prog;

@@ -13,8 +13,10 @@
 
 namespace {
 
-static std::atomic<void*> s_projProps{ nullptr };
-static WeaponProfile      s_profile;
+static std::atomic<void*>    s_projProps{ nullptr };
+static WeaponProfile         s_profile;
+static std::atomic<uint64_t> s_lastSpawnMs{ 0 };
+static std::atomic<float>    s_estPeriodMs{ 0.f };
 
 static bool ReadPlayerTuners(void* local, float& outSpeedMul, float& outLifetimeMul, float& outRangeMul)
 {
@@ -107,6 +109,18 @@ void OnProjectileSpawn(void* projProps, void* localPlayer)
     if (!projProps) return;
     s_projProps.store(projProps, std::memory_order_relaxed);
 
+    const uint64_t nowMs = GetTickCount64();
+    const uint64_t prevMs = s_lastSpawnMs.exchange(nowMs, std::memory_order_relaxed);
+    if (prevMs > 0 && nowMs > prevMs) {
+        const uint64_t dt = nowMs - prevMs;
+        if (dt >= 60ULL && dt <= 600ULL) {
+            const float dtF = static_cast<float>(dt);
+            const float cur = s_estPeriodMs.load(std::memory_order_relaxed);
+            const float next = (cur > 0.f) ? (cur * 0.7f + dtF * 0.3f) : dtF;
+            s_estPeriodMs.store(next, std::memory_order_relaxed);
+        }
+    }
+
     // Read projId immediately while the pointer is hot.
     __try {
         s_profile.projId = *reinterpret_cast<int32_t*>(
@@ -132,9 +146,21 @@ const WeaponProfile& GetProfile()
     return s_profile;
 }
 
+uint64_t GetLastSpawnMs()
+{
+    return s_lastSpawnMs.load(std::memory_order_relaxed);
+}
+
+float GetEstimatedPeriodMs()
+{
+    return s_estPeriodMs.load(std::memory_order_relaxed);
+}
+
 void Reset()
 {
     s_projProps.store(nullptr, std::memory_order_relaxed);
+    s_lastSpawnMs.store(0, std::memory_order_relaxed);
+    s_estPeriodMs.store(0.f, std::memory_order_relaxed);
     s_profile = WeaponProfile{};
 }
 

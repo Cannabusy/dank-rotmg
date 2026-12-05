@@ -23,6 +23,8 @@ bool WallsClear(float worldX, float worldY);
 // navCollisionRule=game: can the centre walk straight from a to b (walls and objects,
 // Movement::Collision::StepClear over WorldTAB's squares)? Game thread only.
 bool StepClear(float ax, float ay, float bx, float by);
+// Ground <Speed> multiplier at (worldX, worldY): 1.0 = normal, < 1.0 = slow tile.
+float TileSpeedAt(float worldX, float worldY);
 
 // ── Instantaneous danger map (plan 45) ──────────────────────────────────────
 // Reads the WorldManager server-tick counter (increments once per processed

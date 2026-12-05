@@ -15,6 +15,7 @@ enum class Mode : int {
 struct Config {
     Mode           mode                 = Mode::ClosestToPlayer;
     bool           shootInvulnerable    = false;
+    bool           shootStasis          = true;
     bool           prioritizeBosses     = true;
     bool           ignoreWalls          = true;  // skip noHealthBar entities
     bool           ignoreScenery        = true;  // skip static non-shooting breakables

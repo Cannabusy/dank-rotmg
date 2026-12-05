@@ -157,6 +157,7 @@ constexpr float kSolveDurableW = 0.30f;   // full reward for staying clear throu
 static_assert(kSolveDurableW < kSolveWeaveW,
               "the durability gradient must not out-shout the threading stance (see kSolveWeaveW)");
 constexpr float kSolveStandBias    = 0.15f; // score the stand point gets so we don't twitch off a safe stand
+constexpr float kSolveSlowTileW    = 1.50f; // soft penalty for landing on slow tiles (sand, spider webs, etc.)
 // ── PENDING-ZONE SOFT COST (finding G-2) ────────────────────────────────────
 // A pending (telegraphed, not-yet-landed) AoE disc is documented as "cost-only
 // (soft)" in five places across this engine — and no cost term existed anywhere.
@@ -762,6 +763,8 @@ struct Env {
     // Damaging ground keeps the existing rule either way.
     Movement::Collision::Rule rule = Movement::Collision::Rule::Legacy;
     bool (*stepClear)(float ax, float ay, float bx, float by) = nullptr;
+    // Ground <Speed> factor at (x, y): 1.0 = normal, < 1.0 = slow (sand/web), > 1.0 = speedy.
+    float (*tileSpeed)(float x, float y) = nullptr;
     const uint8_t* squares = nullptr;
     int squareX0 = 0, squareY0 = 0, squareSide = 0;
 };

@@ -89,7 +89,7 @@ Result Select(const Config& cfg,
     // enemy that must not be shot holds rather than switching (LockPolicy.h).
     if (cfg.mode == Mode::Locked && cfg.lockedEnemyId >= 0) {
         const EnemyTracker::LockInfo lock = EnemyTracker::ResolveLock(snap, cfg.lockedEnemyId);
-        const LockPolicy::Use use = LockPolicy::Decide(lock, cfg.shootInvulnerable);
+        const LockPolicy::Use use = LockPolicy::Decide(lock, cfg.shootInvulnerable, cfg.shootStasis);
         if (use == LockPolicy::Use::Hold) return {};
         if (use == LockPolicy::Use::Aim) {
             const EnemyTracker::Entry& e = *lock.entry;
@@ -143,6 +143,7 @@ Result Select(const Config& cfg,
         if (cfg.ignoreScenery && e.isScenery) goto next_entry;
         if (cfg.ignoreCubes && (e.objType == 0x0916 || (e.objType >= 0x0d59 && e.objType <= 0x0d5c) || (e.objType >= 0x562d && e.objType <= 0x5632))) goto next_entry;
         if (e.isInvulnerable && !cfg.shootInvulnerable) goto next_entry;
+        if (e.isStasis && !cfg.shootStasis) goto next_entry;
 
         {
             const float pdx = e.x - playerX, pdy = e.y - playerY;
