@@ -5048,7 +5048,7 @@ export default function App() {
     message: string;
     detail?: string;
     error?: string;
-  }>({ open: true, message: "Checking for updates…", detail: "GitHub: Cannabusy/dank-rotmg (main)" });
+  }>({ open: true, message: "Checking for updates…", detail: "Syncing with Cannabusy/dank-rotmg (main)…" });
 
   useEffect(() => {
     let cancelled = false;
