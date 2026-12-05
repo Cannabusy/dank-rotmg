@@ -8,6 +8,7 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const GITHUB_REPO: &str = "Cannabusy/dank-rotmg";
+const GITHUB_BRANCH: &str = "main";
 pub const CURRENT_VERSION: &str = env!("DANK_VERSION");
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,7 +61,91 @@ fn new_exe_path(cur: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Query GitHub Releases (`latest`) for `Cannabusy/dank-rotmg` using Windows' built-in `curl.exe`.
+fn check_main_branch_fallback() -> AppUpdateCheck {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let ver_url = format!(
+        "https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/dank/VERSION?t={ts}"
+    );
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-fsSL",
+        "--max-time",
+        "6",
+        "-H",
+        "User-Agent: DankRealm-Updater",
+        "-H",
+        "Cache-Control: no-cache",
+        &ver_url,
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = match cmd.output() {
+        Ok(o) if o.status.success() => o,
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            return AppUpdateCheck {
+                current_version: CURRENT_VERSION.to_string(),
+                latest_version: None,
+                update_available: false,
+                download_url: None,
+                asset_name: None,
+                error: Some(if err.is_empty() {
+                    format!("GitHub version check exited with {}", o.status)
+                } else {
+                    err
+                }),
+            };
+        }
+        Err(e) => {
+            return AppUpdateCheck {
+                current_version: CURRENT_VERSION.to_string(),
+                latest_version: None,
+                update_available: false,
+                download_url: None,
+                asset_name: None,
+                error: Some(format!("Failed to invoke curl.exe: {e}")),
+            };
+        }
+    };
+
+    let remote_raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let latest_clean = remote_raw.trim_start_matches(['v', 'V']).to_string();
+    let newer = !latest_clean.is_empty() && is_newer(&latest_clean, CURRENT_VERSION);
+
+    let candidate_url = format!(
+        "https://github.com/{GITHUB_REPO}/raw/{GITHUB_BRANCH}/dist/DankRealm.exe"
+    );
+    let mut has_exe = false;
+    if newer {
+        let mut head = Command::new("curl.exe");
+        head.args([
+            "-fsSIL",
+            "--max-time",
+            "6",
+            "-H",
+            "User-Agent: DankRealm-Updater",
+            &candidate_url,
+        ]);
+        #[cfg(windows)]
+        head.creation_flags(CREATE_NO_WINDOW);
+        has_exe = head.status().map(|s| s.success()).unwrap_or(false);
+    }
+
+    AppUpdateCheck {
+        current_version: CURRENT_VERSION.to_string(),
+        latest_version: if latest_clean.is_empty() { None } else { Some(latest_clean) },
+        update_available: newer && has_exe,
+        download_url: if has_exe { Some(candidate_url) } else { None },
+        asset_name: if has_exe { Some("DankRealm.exe".to_string()) } else { None },
+        error: None,
+    }
+}
+
+/// Query GitHub Releases (`latest`) for `Cannabusy/dank-rotmg`, falling back to `main` branch `dank/VERSION` + `dist/DankRealm.exe`.
 pub fn check_latest_release() -> AppUpdateCheck {
     let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
     let mut cmd = Command::new("curl.exe");
@@ -80,31 +165,7 @@ pub fn check_latest_release() -> AppUpdateCheck {
 
     let out = match output {
         Ok(o) if o.status.success() => o,
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            return AppUpdateCheck {
-                current_version: CURRENT_VERSION.to_string(),
-                latest_version: None,
-                update_available: false,
-                download_url: None,
-                asset_name: None,
-                error: Some(if err.is_empty() {
-                    format!("GitHub check exited with {}", o.status)
-                } else {
-                    err
-                }),
-            };
-        }
-        Err(e) => {
-            return AppUpdateCheck {
-                current_version: CURRENT_VERSION.to_string(),
-                latest_version: None,
-                update_available: false,
-                download_url: None,
-                asset_name: None,
-                error: Some(format!("Failed to invoke curl.exe: {e}")),
-            };
-        }
+        _ => return check_main_branch_fallback(),
     };
 
     let json: serde_json::Value = match serde_json::from_slice(&out.stdout) {
@@ -153,7 +214,7 @@ pub fn check_latest_release() -> AppUpdateCheck {
 
     let (asset_name, download_url) = match picked {
         Some((n, u)) => (Some(n), Some(u)),
-        None => (None, None),
+        None => return check_main_branch_fallback(),
     };
 
     AppUpdateCheck {

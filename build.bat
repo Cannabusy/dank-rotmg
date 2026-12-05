@@ -75,6 +75,8 @@ if "%MODE%"=="debug" (
         goto :build_failed
     )
     set "OUT_EXE=%~dp0dank\target\release\DankRealm.exe"
+    if not exist "%~dp0dist" mkdir "%~dp0dist"
+    copy /Y "%OUT_EXE%" "%~dp0dist\DankRealm.exe" >nul
 )
 popd
 
@@ -82,6 +84,7 @@ echo.
 echo [OK] Build succeeded:
 echo      DLL: %~dp0assets\dank-realm.dll
 echo      EXE: %OUT_EXE%
+if /i "%MODE%"=="release" echo      DIST: %~dp0dist\DankRealm.exe
 echo.
 
 if "%AUTO_RUN%"=="1" (
