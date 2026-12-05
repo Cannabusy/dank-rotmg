@@ -238,13 +238,19 @@ pub fn download_and_restart(download_url: &str) -> Result<(), String> {
     ]);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let status = cmd
-        .status()
+    let out = cmd
+        .output()
         .map_err(|e| format!("Download failed to start: {e}"))?;
 
-    if !status.success() {
+    if !out.status.success() {
         let _ = std::fs::remove_file(&new_exe);
-        return Err(format!("Download failed with exit status {status}"));
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        eprintln!("[updater] download failed ({download_url}): {stderr}");
+        return Err(if stderr.is_empty() {
+            format!("Download failed ({}) from {download_url}", out.status)
+        } else {
+            format!("{stderr} ({download_url})")
+        });
     }
 
     // Basic PE sanity check ("MZ" header + non-trivial size)
