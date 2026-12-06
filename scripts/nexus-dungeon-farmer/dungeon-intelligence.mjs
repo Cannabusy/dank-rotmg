@@ -1,0 +1,191 @@
+const PORTAL_ALIASES = {
+  o3: ["oryx's sanctuary", "sanctuary", "o3"],
+  wc: ["wine cellar", "oryx"],
+  shatts: ["the shatters", "shatters"],
+  lh: ["lost halls", "marble", "void", "cultist"],
+  void: ["the void", "void"],
+  cult: ["cultist hideout", "cult"],
+  mv: ["moonlight village", "moonlight"],
+  fungal: ["fungal cavern"],
+  crystal: ["crystal cavern"],
+  kog: ["kogbold steamworks", "kogbold"],
+  nest: ["the nest", "nest"],
+};
+
+const SKIP_SAFE_PORTALS = [
+  "vault",
+  "guild hall",
+  "cloth bazaar",
+  "left bazaar",
+  "right bazaar",
+  "daily quest",
+  "pet yard",
+  "nexus",
+];
+
+function parseFilterTokens(csv) {
+  const raw = String(csv || "all").trim().toLowerCase();
+  if (!raw || raw === "all" || raw === "*") return [];
+  const tokens = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  const expanded = [];
+  for (const tok of tokens) {
+    expanded.push(tok);
+    if (PORTAL_ALIASES[tok]) {
+      for (const a of PORTAL_ALIASES[tok]) expanded.push(a);
+    }
+  }
+  return expanded;
+}
+
+function isServicePortal(name) {
+  const lower = String(name || "").toLowerCase();
+  return SKIP_SAFE_PORTALS.some((k) => lower.includes(k));
+}
+
+function isRealmPortal(name) {
+  const lower = String(name || "").toLowerCase();
+  return lower.includes("realm of the mad god") || lower.startsWith("realm portal") || /\brealm\b/.test(lower);
+}
+
+function selectNexusPortal(portals, cfg) {
+  const filters = parseFilterTokens(cfg.targetPortals);
+  const minPlayers = Math.max(0, Number(cfg.portalMinPlayers ?? 1));
+  const ignoreRealm = cfg.ignoreRealmPortals !== false;
+
+  const eligible = portals.filter((p) => {
+    const name = String(p.name || "");
+    if (!name || isServicePortal(name)) return false;
+    if (ignoreRealm && isRealmPortal(name)) return false;
+    if ((p.playerCount ?? 0) < minPlayers) return false;
+    if (filters.length > 0) {
+      const lower = name.toLowerCase();
+      if (!filters.some((f) => lower.includes(f))) return false;
+    }
+    return true;
+  });
+
+  if (eligible.length === 0) return null;
+  eligible.sort((a, b) => {
+    const pd = (b.playerCount ?? 0) - (a.playerCount ?? 0);
+    if (pd !== 0) return pd;
+    return (a.distance ?? 999) - (b.distance ?? 999);
+  });
+  return eligible[0];
+}
+
+function selectChainPortal(intel, cfg) {
+  const candidates = (intel?.nextPortals ?? []).filter((p) => !isServicePortal(p.name) && !isRealmPortal(p.name));
+  if (candidates.length === 0) return null;
+
+  const strategy = String(cfg.chainStrategy || "Follow Group");
+  if (strategy === "Void > Cult") {
+    const v = candidates.find((p) => /void/i.test(p.name));
+    if (v) return v;
+    const c = candidates.find((p) => /cultist/i.test(p.name));
+    if (c) return c;
+  } else if (strategy === "Cult > Void") {
+    const c = candidates.find((p) => /cultist/i.test(p.name));
+    if (c) return c;
+    const v = candidates.find((p) => /void/i.test(p.name));
+    if (v) return v;
+  } else if (strategy === "Closest Portal") {
+    return [...candidates].sort((a, b) => (a.distance ?? 999) - (b.distance ?? 999))[0];
+  }
+
+  // Default / "Follow Group": follow majority cluster standing at portal, else Sanctuary/Crystal/Void chain
+  return [...candidates].sort((a, b) => {
+    const pd = (b.playerCount ?? 0) - (a.playerCount ?? 0);
+    if (pd !== 0) return pd;
+    return (a.distance ?? 999) - (b.distance ?? 999);
+  })[0];
+}
+
+function findPendingBag(Dank, maxDist = 14) {
+  const bags = Dank.world.bags().filter((b) => {
+    if ((b.distance ?? 999) > maxDist) return false;
+    return Array.isArray(b.bagSlots) && b.bagSlots.some((id) => id > 0);
+  });
+  if (bags.length === 0) return null;
+
+  // Prefer rarer bags (White/Orange/Red/Blue/Gold/Cyan/Soulbound) and closer distance
+  const rarityWeight = (type) => {
+    if ([0x50e, 0x6bc, 0x50f, 0x6bf, 0x6ac, 0x6c0].includes(type)) return 100; // White/Red/Orange
+    if ([0x50b, 0x6be, 0x50c, 0x510].includes(type)) return 60; // Blue/Gold/Soulbound
+    if ([0x509, 0x508].includes(type)) return 30; // Cyan/Egg
+    return 10;
+  };
+  bags.sort((a, b) => {
+    const rd = rarityWeight(b.objectType) - rarityWeight(a.objectType);
+    if (rd !== 0) return rd;
+    return (a.distance ?? 999) - (b.distance ?? 999);
+  });
+  return bags[0];
+}
+
+function findGroupAnchor(Dank, cfg) {
+  const players = Dank.world.players();
+  const selfId = Dank.self.objectId;
+  const allies = players.filter((p) => (selfId > 0 ? p.objectId !== selfId : (p.distance ?? 0) > 0.25));
+  if (allies.length === 0) return null;
+
+  const leaderIgn = String(cfg.followLeaderIgn || "").trim().toLowerCase();
+  if (leaderIgn) {
+    const leader = allies.find((p) => String(p.name || "").toLowerCase() === leaderIgn);
+    if (leader) return { x: leader.x, y: leader.y, name: leader.name, distance: leader.distance, count: allies.length };
+  }
+
+  // Pick player with the highest nearby ally density (follows main RL/crowd instead of a solo rusher/leech)
+  let best = allies[0];
+  let bestNeighbors = -1;
+  for (const cand of allies) {
+    let neighbors = 0;
+    for (const other of allies) {
+      const dx = cand.x - other.x, dy = cand.y - other.y;
+      if (dx * dx + dy * dy <= 36) neighbors += 1;
+    }
+    if (neighbors > bestNeighbors || (neighbors === bestNeighbors && cand.distance < best.distance)) {
+      bestNeighbors = neighbors;
+      best = cand;
+    }
+  }
+  return { x: best.x, y: best.y, name: best.name, distance: best.distance, count: allies.length };
+}
+
+function applyPhaseChoreography(Dank, intel, cfg, runtimeState) {
+  if (cfg.usePhasePrediction === false) return;
+
+  const wantAutoFire = !intel.pauseAutoFire;
+  if (runtimeState.lastAutoFire !== wantAutoFire) {
+    runtimeState.lastAutoFire = wantAutoFire;
+    Dank.config.setAutoFire(wantAutoFire);
+    if (!wantAutoFire) {
+      Dank.ui.log(`[phase] ${intel.dungeonKind.toUpperCase()} ${intel.phase} -> pausing Auto-Fire`);
+    }
+  }
+
+  const desiredLock = intel.lockId ?? 0;
+  if (runtimeState.lastLockId !== desiredLock) {
+    runtimeState.lastLockId = desiredLock;
+    Dank.config.setPlugin("auto-dodge", "scriptEnemyLockId", desiredLock);
+  }
+
+  const nextScale = Number(intel.hitScale.toFixed(2));
+  if (runtimeState.lastHitScale !== nextScale) {
+    runtimeState.lastHitScale = nextScale;
+    Dank.config.setPlugin("auto-dodge", "udodgeHitScale", nextScale);
+  }
+
+  const nextStandoff = Number(intel.standoffTiles.toFixed(1));
+  if (runtimeState.lastStandoff !== nextStandoff) {
+    runtimeState.lastStandoff = nextStandoff;
+    Dank.config.setPlugin("auto-dodge", "udodgeEnemyStandoff", nextStandoff);
+  }
+}
+
+export default {
+  selectNexusPortal,
+  selectChainPortal,
+  findPendingBag,
+  findGroupAnchor,
+  applyPhaseChoreography,
+};

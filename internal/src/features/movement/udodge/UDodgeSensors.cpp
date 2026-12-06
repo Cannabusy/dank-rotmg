@@ -13,6 +13,7 @@
 #include "DbgFileLog.h"
 #include "DiagTiming.h"
 #include "DangerPlanner.h"
+#include "features/control/FeatureState.h"
 #include "features/combat/enemytracker/EnemyTracker.h"
 #include "features/combat/enemytracker/LockLiveness.h"
 #include "features/movement/collider/PlayerCollider.h"
@@ -956,7 +957,10 @@ void FillStandoff(EnemyBlocker& b, const EnemyTracker::Entry& e, const Settings&
     if (e.hp <= 0 && !e.isInvulnerable) return;
     const float band = Standoff::BandRadius(e.shotSpeedTilesPerSec, b.radius, e.hasProjectiles,
                                             EnemyHazards::KeepoutRadius(e.objType));
-    b.standoffCore = Standoff::CoreRadius(b.passiveScenery, band);
+    // Non-shooting chests / passive scenery (e.g. Potion Chest, Test Chest) have band <= 0:
+    // keep standoffCore at 0 unless passiveScenery==false AND the entity can actually attack or move.
+    const bool stationaryHarmless = !e.hasProjectiles && band <= 0.f && (b.passiveScenery || e.isInvulnerable || (e.vx == 0.f && e.vy == 0.f));
+    b.standoffCore = stationaryHarmless ? 0.f : Standoff::CoreRadius(b.passiveScenery, band);
     b.standoffBand = isLock ? 0.f : std::max(band, b.standoffCore);
 }
 
@@ -966,6 +970,8 @@ void PopulateEnemies(DangerMap& out, float playerX, float playerY, const Setting
     out.hasLock = false;
     out.lockId = 0;
     out.lockPos = {};
+
+    if (FeatureState::GetInSafeZone()) return;
 
     const float cullSq = kThreatCullTiles * kThreatCullTiles;
     EnemyTracker::Tick();
@@ -993,6 +999,12 @@ void PopulateEnemies(DangerMap& out, float playerX, float playerY, const Setting
 
     for (const EnemyTracker::Entry& e : EnemyTracker::GetSnapshot()) {
         if (!IsFinitePoint(e.x, e.y)) continue;
+        // Never treat stationary, non-shooting, invulnerable chests/props (e.g. Test Chest,
+        // Potion Chest, event reward chests) as hard body blockers or standoff repulsors.
+        if (!e.hasProjectiles && EnemyHazards::KeepoutRadius(e.objType) <= 0.f &&
+            e.isInvulnerable && e.vx == 0.f && e.vy == 0.f && (userLockId == 0 || e.id != userLockId)) {
+            continue;
+        }
         const float dSq = DistSq(e.x, e.y, playerX, playerY);
         if (dSq <= cullSq) {
             if (out.enemyCount < kMaxEnemies) {

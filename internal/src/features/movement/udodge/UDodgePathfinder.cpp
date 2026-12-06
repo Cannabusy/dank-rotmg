@@ -645,7 +645,9 @@ void RunSearch(const PlannerSnapshot& s, bool diskActive, float startSafety, Pla
     c.diskCenter  = s.lockPos;
     c.diskLimit   = s.weaponRangeTiles + kUInRangeSlack;
     c.diskInner   = s.innerStandoffTiles;   // annulus inner radius (goal-only gate)
-    c.preferRetreat = !diskActive && s.retreatValid && !ForwardTopologyOpen(c);
+    // Allow breadcrumb retreat bias whenever forward room topology closes behind us,
+    // including during a boss lock when cornered inside active danger (startSafety < 0).
+    c.preferRetreat = s.retreatValid && !ForwardTopologyOpen(c) && (!diskActive || startSafety < 0.f);
     out.retreatValid = c.preferRetreat;
     out.retreatPos = s.retreatPos;
     // PLAYER SPEED enters here — the edge-cost scale that turns the distance grid

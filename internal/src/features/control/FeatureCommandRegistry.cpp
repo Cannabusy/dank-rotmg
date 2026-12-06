@@ -102,6 +102,7 @@ namespace {
 #define FH_BOOL(key, fn) FH(key, fn(f.Bool()))
 #define FH_INT(key, fn) FH(key, fn(f.Int()))
 #define FH_INT_BOOL(key, fn) FH(key, fn(f.Bool()))
+#define FH_FLOAT_BOOL(key, fn) FH(key, fn(strcmp(f.value, "true") == 0 || atof(f.value) > 0.0))
 #define FH_FLOAT(key, fn) FH(key, fn(f.Float()))
 #define FH_TEXT(key, fn) FH(key, fn(f.value))
 
@@ -198,6 +199,8 @@ namespace {
             FH_FLOAT("autoDodgeHitboxPadding", FeatureState::SetAutoDodgeHitboxPadding),
             FH_BOOL("autoDodgeWallAvoid", FeatureState::SetAutoDodgeWallAvoid),
             FH_FLOAT("speedHackMult", SpeedHack::SetMultiplier),
+            FH_BOOL("holdSlowWalkEnabled", SpeedHack::SetHoldSlowWalkEnabled),
+            FH_FLOAT("holdSlowWalkMult", SpeedHack::SetHoldSlowWalkMult),
             FH_BOOL("autoAbilityEnabled", FeatureState::SetAutoAbilityEnabled),
             FH_FLOAT("autoAbilityMpPct", FeatureState::SetAutoAbilityMpPct),
             FH_INT("autoAbilityWizardMode", FeatureState::SetAutoAbilityWizardMode),
@@ -217,14 +220,14 @@ namespace {
             FH_INT_BOOL("xdodgeAstar", XDodge::SetAstarEnabled),
             FH_INT_BOOL("xdodgeWeighting", XDodge::SetWeightingEnabled),
             FH_INT_BOOL("xdodgeSmartGoal", XDodge::SetSmartGoalEnabled),
-            FH_INT_BOOL("xdodgePerpBias", XDodge::SetPerpEnabled),
+            FH_FLOAT_BOOL("xdodgePerpBias", XDodge::SetPerpEnabled),
             FH_INT_BOOL("xdodgeSpeedMatch", XDodge::SetSpeedMatchEnabled),
             FH_INT_BOOL("xdodgeLockFollow", DangerPlanner::SetLockFollowEnabled),
             FH_INT("xdodgeAutoLock", DangerPlanner::SetAutoLockMode),
             FH_INT_BOOL("xdodgeWalkCache", XDodge::SetWalkCacheEnabled),
-            FH_INT_BOOL("xdodgeWallAvoid", XDodge::SetWallAvoidEnabled),
+            FH_FLOAT_BOOL("xdodgeWallAvoid", XDodge::SetWallAvoidEnabled),
             FH_INT_BOOL("xdodgeArbiter", XDodge::SetArbiterEnabled),
-            FH_INT_BOOL("xdodgeBfsBias", XDodge::SetBfsBiasEnabled),
+            FH_FLOAT_BOOL("xdodgeBfsBias", XDodge::SetBfsBiasEnabled),
             FH_INT_BOOL("xdodgeCcd", XDodge::SetCcdEnabled),
             FH_FLOAT("xdodgeCcdPad", XDodge::SetCcdPad),
             FH_INT_BOOL("xdodgeCatalog", XDodge::SetCatalogEnabled),
@@ -235,7 +238,7 @@ namespace {
             FH_INT_BOOL("xdodgeAvoidEnemies", XDodge::SetAvoidEnemiesEnabled),
             FH_INT_BOOL("xdodgeLosGoal", XDodge::SetLosGoalEnabled),
             FH_INT_BOOL("xdodgeWasdYield", XDodge::SetWasdYieldEnabled),
-            FH_INT_BOOL("xdodgeLateralPref", XDodge::SetLateralPrefEnabled),
+            FH_FLOAT_BOOL("xdodgeLateralPref", XDodge::SetLateralPrefEnabled),
             FH_INT_BOOL("xdodgeGoalSticky", XDodge::SetGoalStickyEnabled),
             FH_FLOAT("xdodgeDangerPenalty", XDodge::SetDangerWeight)
         };
@@ -306,7 +309,7 @@ namespace {
             FH_FLOAT("pjdodgeLeadMs", PJDodge::SetLeadMs),
             FH_FLOAT("pjdodgeHitScale", PJDodge::SetHitScale),
             FH_INT_BOOL("pjdodgeSafeWalk", PJDodge::SetSafeWalk),
-            FH_INT_BOOL("pjdodgeSpeedScale", PJDodge::SetSpeedScale),
+            FH_FLOAT_BOOL("pjdodgeSpeedScale", PJDodge::SetSpeedScale),
             FH_INT_BOOL("pjdodgePredictionAccuracy", PJDodge::SetPredictionAccuracy),
             FH_INT_BOOL("pjdodgeDebugOverlay", PJDodge::SetDebugOverlay),
             FH_INT_BOOL("pjdodgeLockFollow", PJDodge::SetLockFollow)
@@ -339,8 +342,14 @@ namespace {
             FH_FLOAT("udodgeServerAnchorY", UDodge::SetServerAnchorY),
             FH_INT_BOOL("udodgeServerAnchorValid", UDodge::SetServerAnchorValid),
             FH_INT_BOOL("udodgeFallbackSidestep", UDodge::SetFallbackSidestep),
-            FH_TEXT("udodgePacketShot", UDodge::Sensors::RecordPacketShot),
-            FH_TEXT("udodgeAoePacket", UDodge::Sensors::RecordAoePacket),
+            FH("udodgePacketShot", {
+                if (std::strchr(f.value, ',') != nullptr || std::strcmp(f.value, "clear") == 0)
+                    UDodge::Sensors::RecordPacketShot(f.value);
+            }),
+            FH("udodgeAoePacket", {
+                if (std::strchr(f.value, ',') != nullptr || std::strcmp(f.value, "clear") == 0)
+                    UDodge::Sensors::RecordAoePacket(f.value);
+            }),
             FH_TEXT("navCollisionRule", Movement::Collision::SetRuleText),
             FH_TEXT("udodgePlanner", UDodge::SetPlannerPolicy),
             FH_TEXT("udodgeRouteCommit", UDodge::SetRouteCommit),

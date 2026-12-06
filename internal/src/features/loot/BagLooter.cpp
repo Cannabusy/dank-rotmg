@@ -1,6 +1,7 @@
 #include "pch-il2cpp.h"
 #include "BagLooter.h"
 #include "DangerPlanner.h"
+#include "features/control/FeatureState.h"
 #include "LocalPlayer.h"
 #include "DbgFileLog.h"
 #include "gui/tabs/WorldTAB.h"
@@ -85,11 +86,21 @@ void Tick()
 {
     if (!s_enabled.load(std::memory_order_relaxed)) {
         if (s_activeBagId.load(std::memory_order_relaxed) != 0) {
-            DangerPlanner::ClearExternalGoal();
+            DangerPlanner::ClearLootGoal();
             s_activeBagId.store(0, std::memory_order_relaxed);
             s_activeBagDist.store(0.f, std::memory_order_relaxed);
         }
         s_statusTag.store("off", std::memory_order_relaxed);
+        return;
+    }
+
+    if (FeatureState::GetInSafeZone()) {
+        if (s_activeBagId.load(std::memory_order_relaxed) != 0) {
+            DangerPlanner::ClearLootGoal();
+            s_activeBagId.store(0, std::memory_order_relaxed);
+            s_activeBagDist.store(0.f, std::memory_order_relaxed);
+        }
+        s_statusTag.store("safe-zone", std::memory_order_relaxed);
         return;
     }
 
@@ -127,7 +138,7 @@ void Tick()
             const float pct = static_cast<float>(hp) / static_cast<float>(maxHp);
             if (pct < 0.40f) {
                 if (s_activeBagId.load(std::memory_order_relaxed) != 0) {
-                    DangerPlanner::ClearExternalGoal();
+                    DangerPlanner::ClearLootGoal();
                     s_activeBagId.store(0, std::memory_order_relaxed);
                     s_activeBagDist.store(0.f, std::memory_order_relaxed);
                 }
@@ -193,7 +204,7 @@ void Tick()
                          << " bagsInRange=" << seenInRange);
         }
         if (wasActive) {
-            DangerPlanner::ClearExternalGoal();
+            DangerPlanner::ClearLootGoal();
             s_activeBagId.store(0, std::memory_order_relaxed);
             s_activeBagDist.store(0.f, std::memory_order_relaxed);
         }
@@ -207,16 +218,16 @@ void Tick()
     const float dist = sqrtf(dx * dx + dy * dy);
 
     if (dist <= kArriveDistTiles) {
-        // On top of the bag: hand movement back to the planner. Picking up
-        // the items is the external auto-loot plugin's job.
-        DangerPlanner::ClearExternalGoal();
+        // Hold the LootGoal on top of the bag while dodging until it is looted
+        // or despawns so lower-priority EnemyLock orbit doesn't yank us off it.
+        DangerPlanner::SetLootGoal(bestX, bestY);
         s_activeBagId.store(bestId, std::memory_order_relaxed);
         s_activeBagDist.store(dist, std::memory_order_relaxed);
         s_statusTag.store("arrived", std::memory_order_relaxed);
         return;
     }
 
-    DangerPlanner::SetExternalGoal(bestX, bestY);
+    DangerPlanner::SetLootGoal(bestX, bestY);
     // Log on bag-id transitions only — once per pickup target.
     if (s_activeBagId.load(std::memory_order_relaxed) != bestId) {
         DBG_FILE_LOG("[looter] new target id=" << bestId
@@ -232,7 +243,7 @@ void Tick()
 void Reset()
 {
     if (s_activeBagId.load(std::memory_order_relaxed) != 0) {
-        DangerPlanner::ClearExternalGoal();
+        DangerPlanner::ClearLootGoal();
     }
     s_activeBagId.store(0, std::memory_order_relaxed);
     s_activeBagDist.store(0.f, std::memory_order_relaxed);

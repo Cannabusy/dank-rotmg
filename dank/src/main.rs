@@ -39,6 +39,16 @@ pub struct AppState {
     pub inner: Mutex<Inner>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub enum MoveGoalOwner {
+    #[default]
+    None = 0,
+    AntiAfk = 1,
+    WalkToBag = 2,
+    AutoFollow = 3,
+    ManualOrPortal = 4,
+}
+
 pub struct Inner {
     /// PID of the running RotMG Exalt process, if any.
     pub game_pid: Option<u32>,
@@ -75,11 +85,24 @@ pub struct Inner {
     pub proxy_plugin_config: packet_parser::ProxyPluginConfig,
     pub keybinds_dirty: bool,
     pub walking_to_bag: bool,
+    pub move_goal_owner: MoveGoalOwner,
+    pub move_goal_xy: Option<(f32, f32)>,
+    pub move_goal_auto_release: bool,
+    pub walk_task_gen: u64,
     pub escape_notify: std::sync::Arc<tokio::sync::Notify>,
     pub recon_notify: std::sync::Arc<tokio::sync::Notify>,
     pub script_snapshot_active: bool,
     pub script_quest_id: Option<i32>,
     pub script_entities: Vec<ScriptEntityInfo>,
+    pub script_recent_texts: Vec<ScriptChatMessage>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptChatMessage {
+    pub ts_ms: u64,
+    pub speaker: String,
+    pub text: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -102,9 +125,11 @@ pub struct ScriptEntityInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ScriptWorldSnapshot {
     pub dll_connected: bool,
+    pub in_safe_zone: bool,
     pub player: Option<packet_parser::PlayerState>,
     pub quest_object_id: Option<i32>,
     pub entities: Vec<ScriptEntityInfo>,
+    pub recent_texts: Vec<ScriptChatMessage>,
 }
 
 impl Default for Inner {
@@ -129,11 +154,69 @@ impl Default for Inner {
             proxy_plugin_config: packet_parser::ProxyPluginConfig::default(),
             keybinds_dirty: false,
             walking_to_bag: false,
+            move_goal_owner: MoveGoalOwner::None,
+            move_goal_xy: None,
+            move_goal_auto_release: false,
+            walk_task_gen: 0,
             escape_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
             recon_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
             script_snapshot_active: false,
             script_quest_id: None,
             script_entities: Vec::new(),
+            script_recent_texts: Vec::new(),
+        }
+    }
+}
+
+impl Inner {
+    pub fn set_walk_goal(&mut self, owner: MoveGoalOwner, x: f32, y: f32, auto_release: bool) -> bool {
+        if owner < self.move_goal_owner {
+            return false;
+        }
+        // Always forward explicit ManualOrPortal clicks in case the user cancelled
+        // an identical portal goal via WASD inside the DLL.
+        if owner != MoveGoalOwner::ManualOrPortal
+            && self.move_goal_owner == owner
+            && self.move_goal_auto_release == auto_release
+        {
+            if let Some((px, py)) = self.move_goal_xy {
+                if (px - x).abs() < 0.05 && (py - y).abs() < 0.05 {
+                    return true;
+                }
+            }
+        }
+        self.move_goal_owner = owner;
+        self.move_goal_xy = Some((x, y));
+        self.move_goal_auto_release = auto_release;
+        self.walking_to_bag = owner == MoveGoalOwner::WalkToBag;
+        if let Some(ref bridge) = self.bridge {
+            let _ = bridge.send_feature_value("walkTargetX", &serde_json::json!(x));
+            let _ = bridge.send_feature_value("walkTargetY", &serde_json::json!(y));
+            let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(true));
+        }
+        true
+    }
+
+    pub fn clear_walk_goal(&mut self, owner: MoveGoalOwner) {
+        if self.move_goal_owner == owner {
+            self.move_goal_owner = MoveGoalOwner::None;
+            self.move_goal_xy = None;
+            self.move_goal_auto_release = false;
+            self.walking_to_bag = false;
+            if let Some(ref bridge) = self.bridge {
+                let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(false));
+            }
+        }
+    }
+
+    pub fn force_clear_walk_goal(&mut self) {
+        self.walk_task_gen = self.walk_task_gen.wrapping_add(1);
+        self.move_goal_owner = MoveGoalOwner::None;
+        self.move_goal_xy = None;
+        self.move_goal_auto_release = false;
+        self.walking_to_bag = false;
+        if let Some(ref bridge) = self.bridge {
+            let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(false));
         }
     }
 }
@@ -293,24 +376,23 @@ fn reconnect_last_dungeon(state: State<'_, AppState>) -> Result<String, String> 
 
 #[tauri::command]
 fn walk_and_enter_portal(object_id: i32, x: f32, y: f32, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let cur_pos = {
+    let (cur_pos, task_gen) = {
         let mut s = state.inner.lock().unwrap();
-        s.walking_to_bag = false;
         let pos = s.proxy_player.as_ref().map(|p| (p.x, p.y, p.map_name.clone()));
         let dist = pos.as_ref().map(|(px, py, _)| (px - x).hypot(py - y)).unwrap_or(999.0);
-        if dist <= 1.35 {
+        if dist <= 1.10 {
+            s.force_clear_walk_goal();
             drop(s);
             proxy::queue_chat_command(format!("/enterid {object_id}"));
             return Ok(());
         }
-        if let Some(bridge) = &s.bridge {
-            let _ = bridge.send_feature_value("walkTargetX", &serde_json::json!(x));
-            let _ = bridge.send_feature_value("walkTargetY", &serde_json::json!(y));
-            let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(true));
-        } else {
+        if s.bridge.is_none() {
             return Err("DLL bridge not connected".into());
         }
-        pos.map(|(_, _, m)| m).unwrap_or_default()
+        s.walk_task_gen = s.walk_task_gen.wrapping_add(1);
+        let gen_id = s.walk_task_gen;
+        s.set_walk_goal(MoveGoalOwner::ManualOrPortal, x, y, false);
+        (pos.map(|(_, _, m)| m).unwrap_or_default(), gen_id)
     };
 
     AUTO_ENTER_PORTAL_ID.store(-1, std::sync::atomic::Ordering::Relaxed);
@@ -319,21 +401,30 @@ fn walk_and_enter_portal(object_id: i32, x: f32, y: f32, app: AppHandle, state: 
         while start.elapsed().as_secs() < 18 {
             std::thread::sleep(std::time::Duration::from_millis(120));
             let Some(st) = app.try_state::<AppState>() else { break };
-            let s = st.inner.lock().unwrap();
-            let Some(ref p) = s.proxy_player else { break };
-            if !cur_pos.is_empty() && p.map_name != cur_pos {
+            let mut s = st.inner.lock().unwrap();
+            if s.walk_task_gen != task_gen {
                 break;
             }
-            if (p.x - x).hypot(p.y - y) <= 1.35 {
-                if let Some(bridge) = &s.bridge {
-                    let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(false));
-                }
+            let Some((px, py, map_name)) = s.proxy_player.as_ref().map(|p| (p.x, p.y, p.map_name.clone())) else {
+                s.clear_walk_goal(MoveGoalOwner::ManualOrPortal);
+                break;
+            };
+            if !cur_pos.is_empty() && map_name != cur_pos {
+                s.clear_walk_goal(MoveGoalOwner::ManualOrPortal);
+                break;
+            }
+            if (px - x).hypot(py - y) <= 1.10 {
+                s.clear_walk_goal(MoveGoalOwner::ManualOrPortal);
                 drop(s);
                 for _ in 0..8 {
                     proxy::queue_chat_command(format!("/enterid {object_id}"));
                     std::thread::sleep(std::time::Duration::from_millis(320));
                     if let Some(st2) = app.try_state::<AppState>() {
-                        if st2.inner.lock().unwrap().proxy_player.as_ref().is_some_and(|p2| !cur_pos.is_empty() && p2.map_name != cur_pos) {
+                        let s2 = st2.inner.lock().unwrap();
+                        if s2.walk_task_gen != task_gen {
+                            break;
+                        }
+                        if s2.proxy_player.as_ref().is_some_and(|p2| !cur_pos.is_empty() && p2.map_name != cur_pos) {
                             break;
                         }
                     }
@@ -348,24 +439,18 @@ fn walk_and_enter_portal(object_id: i32, x: f32, y: f32, app: AppHandle, state: 
 #[tauri::command]
 fn walk_to_portal(x: f32, y: f32, state: State<'_, AppState>) -> Result<(), String> {
     let mut s = state.inner.lock().unwrap();
-    s.walking_to_bag = false;
-    if let Some(bridge) = &s.bridge {
-        let _ = bridge.send_feature_value("walkTargetX", &serde_json::json!(x));
-        let _ = bridge.send_feature_value("walkTargetY", &serde_json::json!(y));
-        let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(true));
-        Ok(())
-    } else {
-        Err("DLL bridge not connected".into())
+    if s.bridge.is_none() {
+        return Err("DLL bridge not connected".into());
     }
+    s.walk_task_gen = s.walk_task_gen.wrapping_add(1);
+    s.set_walk_goal(MoveGoalOwner::ManualOrPortal, x, y, true);
+    Ok(())
 }
 
 #[tauri::command]
 fn clear_walk_target(state: State<'_, AppState>) {
     let mut s = state.inner.lock().unwrap();
-    s.walking_to_bag = false;
-    if let Some(bridge) = &s.bridge {
-        let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(false));
-    }
+    s.force_clear_walk_goal();
 }
 
 #[tauri::command]
@@ -959,11 +1044,17 @@ fn auto_enter_portal(object_id: Option<i32>) {
 #[tauri::command]
 fn get_script_snapshot(state: State<'_, AppState>) -> ScriptWorldSnapshot {
     let s = state.inner.lock().unwrap();
+    let in_safe_zone = s
+        .proxy_player
+        .as_ref()
+        .is_some_and(|p| packet_parser::is_safe_zone_map(&p.map_name));
     ScriptWorldSnapshot {
         dll_connected: s.dll_connected,
+        in_safe_zone,
         player: s.proxy_player.clone(),
         quest_object_id: s.script_quest_id,
         entities: s.script_entities.clone(),
+        recent_texts: s.script_recent_texts.clone(),
     }
 }
 
@@ -994,8 +1085,10 @@ async fn set_feature(
     let val = serde_json::Value::Bool(enabled);
     let mut s = state.inner.lock().unwrap();
     if should_cache_feature(&key) {
+        mirror_dll_feature_to_proxy(&mut s, &key, &val);
         s.last_sent_features.insert(key.clone(), val.clone());
     }
+    sync_packet_feed_atomics(&s);
     if s.dll_connected {
         if let Some(bridge) = &s.bridge {
             let _ = bridge.send_feature_value(&key, &val);
@@ -1004,28 +1097,79 @@ async fn set_feature(
     Ok(())
 }
 
+pub fn sync_packet_feed_atomics(s: &Inner) {
+    let auto_dodge_mode = s
+        .last_sent_features
+        .get("autoDodgeMode")
+        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|t| t.parse::<i64>().ok())))
+        .unwrap_or(0);
+    let aoe_overlay = s
+        .last_sent_features
+        .get("aoeDangerOverlay")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let pkt_shot = s
+        .last_sent_features
+        .get("udodgePacketShot")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let pkt_aoe = s
+        .last_sent_features
+        .get("udodgeAoePacket")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    packet_parser::PKT_FEED_SHOT.store(
+        s.dll_connected && auto_dodge_mode == 7 && pkt_shot,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    packet_parser::PKT_FEED_AOE.store(
+        s.dll_connected && (aoe_overlay || (auto_dodge_mode == 7 && pkt_aoe)),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    packet_parser::PACKET_LOGGER_ACTIVE.store(
+        s.proxy_plugin_config.packet_logger_enabled,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 /// Send a plugin setting value to the DLL through the IPC bridge (and cache for replay).
 /// Uses the DLL's native setFeature format with valueType "b"|"n"|"s".
 /// The `key` parameter is the DLL feature key (e.g. "autoAimEnabled").
 pub fn mirror_dll_feature_to_proxy(s: &mut Inner, key: &str, value: &serde_json::Value) {
+    let mut proxy_changed = false;
     if key == "killauraEnabled" {
         s.proxy_plugin_config.killaura_enabled = value.as_bool().unwrap_or(false);
+        proxy_changed = true;
     } else if key == "followEntityActive" {
-        s.proxy_plugin_config.follow_entity_active = value.as_bool().unwrap_or(false);
+        let active = value.as_bool().unwrap_or(false);
+        s.proxy_plugin_config.follow_entity_active = active;
+        if !active {
+            s.clear_walk_goal(MoveGoalOwner::AutoFollow);
+        }
+        proxy_changed = true;
     } else if key == "followEntityName" {
         let name = value.as_str().unwrap_or("").trim().to_string();
         s.proxy_plugin_config.follow_entity_name = name.clone();
         proxy::set_follow_target(if name.is_empty() { None } else { Some(name) });
+        proxy_changed = true;
     } else if key == "autoNexusEnabled" {
         s.proxy_plugin_config.auto_nexus_enabled = value.as_bool().unwrap_or(false);
+        proxy_changed = true;
     } else if key == "autoNexusProjPredict" {
         s.proxy_plugin_config.auto_nexus_proj_predict = value.as_bool().unwrap_or(false);
+        proxy_changed = true;
     } else if key == "autoNexusPredictedTimeMs" {
         s.proxy_plugin_config.auto_nexus_pred_time_ms = value.as_i64().unwrap_or(250) as i32;
+        proxy_changed = true;
     } else if key == "autoAbilityEnabled" {
         s.proxy_plugin_config.auto_ability_enabled = value.as_bool().unwrap_or(false);
+        proxy_changed = true;
     } else if key == "autoAbilityMpPct" {
         s.proxy_plugin_config.auto_ability_mp_pct = value.as_i64().unwrap_or(25) as i32;
+        proxy_changed = true;
+    }
+    if proxy_changed {
+        packet_parser::bump_proxy_cfg_rev();
     }
 }
 
@@ -1044,6 +1188,7 @@ async fn set_plugin_setting(
         mirror_dll_feature_to_proxy(&mut s, &key, &value);
         s.last_sent_features.insert(key.clone(), value.clone());
     }
+    sync_packet_feed_atomics(&s);
     if s.dll_connected {
         if let Some(bridge) = &s.bridge {
             let _ = bridge.send_feature_value(&key, &value);
@@ -1058,11 +1203,18 @@ async fn set_plugin_setting(
 fn set_proxy_plugin(key: String, value: serde_json::Value, state: State<'_, AppState>) -> Result<(), String> {
     let mut s = state.inner.lock().unwrap();
     apply_proxy_plugin_kv(&mut s, &key, &value);
-    if key == "_ui_packetLoggerEnabled" {
-        s.last_sent_features.insert("dllTraceLogEnabled".to_string(), value.clone());
+    sync_packet_feed_atomics(&s);
+    let dll_forward = match key.as_str() {
+        "_ui_packetLoggerEnabled" => Some("dllTraceLogEnabled"),
+        "_ui_holdSlowWalkEnabled" => Some("holdSlowWalkEnabled"),
+        "_ui_holdSlowWalkMult" => Some("holdSlowWalkMult"),
+        _ => None,
+    };
+    if let Some(dll_key) = dll_forward {
+        s.last_sent_features.insert(dll_key.to_string(), value.clone());
         if s.dll_connected {
             if let Some(bridge) = &s.bridge {
-                let _ = bridge.send_feature_value("dllTraceLogEnabled", &value);
+                let _ = bridge.send_feature_value(dll_key, &value);
             }
         }
     }
@@ -1203,7 +1355,7 @@ pub fn apply_proxy_plugin_kv(s: &mut Inner, key: &str, value: &serde_json::Value
         "_ui_abilityTargetMode"     => config.auto_ability_target_mode = value.as_str().and_then(|s| s.parse().ok()).or_else(|| value.as_i64().map(|v| v as i32)).unwrap_or(2),
         "_ui_abilityClassPreset"    => {
             let raw = value.as_str().and_then(|s| s.parse().ok()).or_else(|| value.as_i64().map(|v| v as i32)).unwrap_or(0);
-            config.auto_ability_class_preset = if raw >= 4 { 3 } else { raw };
+            config.auto_ability_class_preset = raw.clamp(0, 5);
         }
         "_ui_healAllies"            => config.auto_ability_heal_allies = value.as_bool().unwrap_or(true),
         "_ui_abilityKey"            => config.auto_ability_key = value.as_str().unwrap_or("RMB").to_string(),
@@ -1230,7 +1382,13 @@ pub fn apply_proxy_plugin_kv(s: &mut Inner, key: &str, value: &serde_json::Value
         "_ui_crowdFollowFallback" => config.crowd_follow_fallback = value.as_bool().unwrap_or(false),
         "_ui_bootsOnGroundGuard" => config.boots_on_ground_guard = value.as_bool().unwrap_or(false),
         "_ui_bossPhaseAlerts"   => config.boss_phase_alerts = value.as_bool().unwrap_or(true),
-        "_ui_holdSlowWalkEnabled" | "_ui_holdSlowWalkMult" | "_ui_autoCallPortals" | "_ui_autoTpFilter" => {}
+        "_ui_holdSlowWalkEnabled" => {
+            s.last_sent_features.insert("holdSlowWalkEnabled".to_string(), value.clone());
+        }
+        "_ui_holdSlowWalkMult" => {
+            s.last_sent_features.insert("holdSlowWalkMult".to_string(), value.clone());
+        }
+        "_ui_autoCallPortals" | "_ui_autoTpFilter" => {}
         "_ui_blockIpLeak" => {
             packet_parser::BLOCK_IP_LEAK.store(value.as_bool().unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
         }
@@ -1280,6 +1438,7 @@ pub fn apply_proxy_plugin_kv(s: &mut Inner, key: &str, value: &serde_json::Value
     }
     eprintln!("[proxy-plugin] {key} = {value} → glow={:?}, debuff1=0x{:08X}, debuff2=0x{:08X}",
         config.glow_mode, config.anti_debuff_effects1_mask, config.anti_debuff_effects2_mask);
+    packet_parser::bump_proxy_cfg_rev();
 }
 
 fn toggle_mask(mask: &mut u32, bit: u32, value: &serde_json::Value) {
@@ -1374,11 +1533,25 @@ fn resolve_scripts_dir(custom_dir: Option<String>) -> Result<PathBuf, String> {
         config_dir().map_err(|e| e.to_string())?.join("scripts")
     };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let is_empty = std::fs::read_dir(&dir).map(|mut it| it.next().is_none()).unwrap_or(false);
-    if is_empty {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(repo_scripts) = exe.ancestors().map(|a| a.join("scripts")).find(|p| p.is_dir()) {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(repo_scripts) = exe.ancestors().map(|a| a.join("scripts")).find(|p| p.is_dir()) {
+            let is_empty = std::fs::read_dir(&dir).map(|mut it| it.next().is_none()).unwrap_or(false);
+            if is_empty {
                 copy_dir_recursive(&repo_scripts, &dir);
+            } else if let Ok(entries) = std::fs::read_dir(&repo_scripts) {
+                // Seed newly added bundled script packages (folders not yet present in user dir)
+                // without overwriting any scripts the user customized locally.
+                for entry in entries.flatten() {
+                    let src_path = entry.path();
+                    let dst_path = dir.join(entry.file_name());
+                    if !dst_path.exists() {
+                        if src_path.is_dir() {
+                            copy_dir_recursive(&src_path, &dst_path);
+                        } else if src_path.is_file() {
+                            let _ = std::fs::copy(&src_path, &dst_path);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1685,9 +1858,11 @@ fn load_plugin_config(state: State<'_, AppState>) -> Result<serde_json::Value, S
             if key.starts_with("_ui_") {
                 apply_proxy_plugin_kv(&mut s, key, v);
             } else {
+                mirror_dll_feature_to_proxy(&mut s, key, v);
                 s.last_sent_features.insert(key.to_string(), v.clone());
             }
         }
+        sync_packet_feed_atomics(&s);
     }
     Ok(val)
 }
@@ -1817,10 +1992,14 @@ fn resolve_dll_path() -> Option<PathBuf> {
 /// Trigger DLL injection on the first in-world NEWTICK packet.
 /// Spawns a background thread so the proxy packet loop is never blocked.
 pub fn trigger_dll_injection_on_newtick(app: &AppHandle) {
+    if packet_parser::DLL_INJECT_SKIP.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let (pid, dll_path) = {
         let state = app.state::<AppState>();
         let mut s = state.inner.lock().unwrap();
         if s.dll_injected || s.dll_connected || s.injection_in_progress {
+            packet_parser::DLL_INJECT_SKIP.store(true, std::sync::atomic::Ordering::Relaxed);
             return;
         }
         if s.game_pid.is_none() {
@@ -1836,6 +2015,7 @@ pub fn trigger_dll_injection_on_newtick(app: &AppHandle) {
             return;
         };
         s.injection_in_progress = true;
+        packet_parser::DLL_INJECT_SKIP.store(true, std::sync::atomic::Ordering::Relaxed);
         (pid, dll_path)
     };
 
@@ -1852,6 +2032,7 @@ pub fn trigger_dll_injection_on_newtick(app: &AppHandle) {
                 eprintln!("[proxy] DLL injected on NEWTICK (PID {pid})");
             }
             Err(e) => {
+                packet_parser::DLL_INJECT_SKIP.store(false, std::sync::atomic::Ordering::Relaxed);
                 eprintln!("[proxy] DLL injection on NEWTICK failed: {e}");
             }
         }
@@ -1879,12 +2060,14 @@ fn spawn_game_watcher(app: AppHandle) {
                         s.game_pid = Some(pid);
                         s.dll_injected = false;
                         s.injection_in_progress = false;
+                        packet_parser::DLL_INJECT_SKIP.store(false, std::sync::atomic::Ordering::Relaxed);
                         last_pid = Some(pid);
                     }
 
                     // Mark injected when bridge connects (e.g., manual/external injection).
                     if !s.dll_injected && s.dll_connected {
                         s.dll_injected = true;
+                        packet_parser::DLL_INJECT_SKIP.store(true, std::sync::atomic::Ordering::Relaxed);
                         eprintln!("[watcher] DLL bridge connected — marking as injected");
                     }
                 }
@@ -1896,6 +2079,9 @@ fn spawn_game_watcher(app: AppHandle) {
                         s.dll_injected = false;
                         s.injection_in_progress = false;
                         s.dll_connected = false;
+                        packet_parser::DLL_INJECT_SKIP.store(false, std::sync::atomic::Ordering::Relaxed);
+                        packet_parser::PKT_FEED_SHOT.store(false, std::sync::atomic::Ordering::Relaxed);
+                        packet_parser::PKT_FEED_AOE.store(false, std::sync::atomic::Ordering::Relaxed);
                         s.player_data = None;
                         s.proxy_player = None;
                         s.unresolved_classes.clear();

@@ -239,6 +239,16 @@ std::atomic<float>  s_extGoalX{ 0.f };
 std::atomic<float>  s_extGoalY{ 0.f };
 std::atomic<bool>   s_extGoalActive{ false };
 
+// BagLooter dedicated goal slot (Tier 4: below WalkGoal & FollowPlayer, above EnemyLock).
+std::atomic<float>  s_lootGoalX{ 0.f };
+std::atomic<float>  s_lootGoalY{ 0.f };
+std::atomic<bool>   s_lootGoalActive{ false };
+
+// Resolved player-follow goal (Tier 3: populated per-frame for non-UDodge engines).
+std::atomic<float>  s_followGoalX{ 0.f };
+std::atomic<float>  s_followGoalY{ 0.f };
+std::atomic<bool>   s_followGoalActive{ false };
+
 // Walk-to-spot goal (Shift+Click empty ground). Dedicated UDodge-consumed slot,
 // independent of the external-goal (IPC) channel and the enemy lock.
 std::atomic<float>  s_walkGoalX{ 0.f };
@@ -733,6 +743,37 @@ static void ResolveEnemyLock(float px, float py)
     s_lockLastResolved.store(true, std::memory_order_release);
 }
 
+static void ResolveFollowPlayer(float px, float py)
+{
+    const int32_t followId = s_followPlayerId.load(std::memory_order_relaxed);
+    if (followId == 0) {
+        s_followGoalActive.store(false, std::memory_order_release);
+        return;
+    }
+    float liveX = 0.f, liveY = 0.f;
+    if (EnemyTracker::ResolveObjectPos(followId, liveX, liveY)) {
+        s_followLastX.store(liveX, std::memory_order_relaxed);
+        s_followLastY.store(liveY, std::memory_order_relaxed);
+        s_followHaveLast.store(true, std::memory_order_release);
+    } else if (!s_followHaveLast.load(std::memory_order_acquire)) {
+        s_followGoalActive.store(false, std::memory_order_release);
+        return;
+    }
+    const float fx = s_followLastX.load(std::memory_order_relaxed);
+    const float fy = s_followLastY.load(std::memory_order_relaxed);
+    const float dx = fx - px, dy = fy - py;
+    const float dist = std::sqrt(dx * dx + dy * dy);
+    constexpr float kFollowStandoff = 2.0f;
+    if (dist > kFollowStandoff + 0.75f) {
+        const float inv = 1.f / (dist > 1e-4f ? dist : 1e-4f);
+        s_followGoalX.store(px + dx * inv * (dist - kFollowStandoff), std::memory_order_relaxed);
+        s_followGoalY.store(py + dy * inv * (dist - kFollowStandoff), std::memory_order_relaxed);
+        s_followGoalActive.store(true, std::memory_order_release);
+    } else {
+        s_followGoalActive.store(false, std::memory_order_release);
+    }
+}
+
 using UpdateFn = void(__fastcall*)(void* __this, void* method);
 UpdateFn s_origUpdate = nullptr;
 void*    s_hookTarget = nullptr;
@@ -762,7 +803,25 @@ static void RunDodgeTickBody()
         // and this re-enables automatically once the self-heal writes back healthy
         // offsets. Gating the capture hooks alone was insufficient — the per-frame
         // Tick/sensors read enemies/tiles too, not just the (now-gated) bullets.
-        if (FeatureState::GetInSafeZone()) return;
+        const bool inSafeZone = FeatureState::GetInSafeZone();
+        static bool s_wasInSafeZone = false;
+        if (inSafeZone) {
+            if (!s_wasInSafeZone) {
+                s_wasInSafeZone = true;
+                // Entering a safe zone drops dungeon-scoped combat/loot/follow targets
+                // while preserving WalkGoal so portal/Nexus walk requests keep working.
+                s_extGoalActive.store(false, std::memory_order_release);
+                s_lootGoalActive.store(false, std::memory_order_release);
+                s_followGoalActive.store(false, std::memory_order_release);
+                s_lockEnemyId.store(0, std::memory_order_relaxed);
+                s_autoLockTargetId.store(0, std::memory_order_relaxed);
+                s_lockLastResolved.store(false, std::memory_order_release);
+                s_followPlayerId.store(0, std::memory_order_relaxed);
+                s_followHaveLast.store(false, std::memory_order_release);
+            }
+            return;
+        }
+        s_wasInSafeZone = false;
         if (BootGate::Degraded()) {
             static int s_degN = 0;
             if ((s_degN++ % 240) == 0)
@@ -797,6 +856,7 @@ static void RunDodgeTickBody()
         // shared external goal that dodge engines can consume.
         SteerInput::Tick();
         ResolveEnemyLock(px, py);
+        ResolveFollowPlayer(px, py);
         if (uniOn)          UDodge::Tick(p, px, py, dt);
         else if (pjOn)      PJDodge::Tick(p, px, py, dt);
         else if (reppOn)    RePP::Tick(p, px, py, dt);
@@ -992,12 +1052,68 @@ void SetExternalGoal(float x, float y)
     s_extGoalActive.store(true, std::memory_order_release);
 }
 void ClearExternalGoal()  { s_extGoalActive.store(false, std::memory_order_release); }
-bool HasExternalGoal()    { return s_extGoalActive.load(std::memory_order_acquire); }
+bool HasExternalGoal()
+{
+    return s_walkGoalActive.load(std::memory_order_acquire)
+        || s_followGoalActive.load(std::memory_order_acquire)
+        || s_lootGoalActive.load(std::memory_order_acquire)
+        || s_extGoalActive.load(std::memory_order_acquire);
+}
 bool GetExternalGoal(float& outX, float& outY)
 {
-    if (!s_extGoalActive.load(std::memory_order_acquire)) return false;
-    outX = s_extGoalX.load(std::memory_order_relaxed);
-    outY = s_extGoalY.load(std::memory_order_relaxed);
+    // Unified priority order: WalkGoal (Tier 2) > FollowPlayer (Tier 3) >
+    // LootGoal (Tier 4) > ExtGoal / EnemyLock (Tier 5).
+    if (s_walkGoalActive.load(std::memory_order_acquire)) {
+        outX = s_walkGoalX.load(std::memory_order_relaxed);
+        outY = s_walkGoalY.load(std::memory_order_relaxed);
+        return true;
+    }
+    if (s_followGoalActive.load(std::memory_order_acquire)) {
+        outX = s_followGoalX.load(std::memory_order_relaxed);
+        outY = s_followGoalY.load(std::memory_order_relaxed);
+        return true;
+    }
+    if (s_lootGoalActive.load(std::memory_order_acquire)) {
+        outX = s_lootGoalX.load(std::memory_order_relaxed);
+        outY = s_lootGoalY.load(std::memory_order_relaxed);
+        return true;
+    }
+    if (s_extGoalActive.load(std::memory_order_acquire)) {
+        outX = s_extGoalX.load(std::memory_order_relaxed);
+        outY = s_extGoalY.load(std::memory_order_relaxed);
+        return true;
+    }
+    return false;
+}
+
+bool HasPriorityGoalAboveLock()
+{
+    return s_walkGoalActive.load(std::memory_order_acquire)
+        || s_followGoalActive.load(std::memory_order_acquire)
+        || s_followPlayerId.load(std::memory_order_relaxed) != 0
+        || s_lootGoalActive.load(std::memory_order_acquire);
+}
+
+bool IsDodgeSteeringActive()
+{
+    if (FeatureState::GetInSafeZone()) return false;
+    return XDodge::IsEnabled() || RolloutDodge::IsEnabled() || ZDodge::IsEnabled()
+        || RePP::IsEnabled() || PJDodge::IsEnabled() || UDodge::IsEnabled();
+}
+
+void SetLootGoal(float x, float y)
+{
+    s_lootGoalX.store(x, std::memory_order_relaxed);
+    s_lootGoalY.store(y, std::memory_order_relaxed);
+    s_lootGoalActive.store(true, std::memory_order_release);
+}
+void ClearLootGoal()      { s_lootGoalActive.store(false, std::memory_order_release); }
+bool HasLootGoal()        { return s_lootGoalActive.load(std::memory_order_acquire); }
+bool GetLootGoal(float& outX, float& outY)
+{
+    if (!s_lootGoalActive.load(std::memory_order_acquire)) return false;
+    outX = s_lootGoalX.load(std::memory_order_relaxed);
+    outY = s_lootGoalY.load(std::memory_order_relaxed);
     return true;
 }
 

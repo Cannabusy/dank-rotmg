@@ -60,9 +60,14 @@ int BuildHotkeyEvent(char* buf, int bufSize, const char* pluginId, const char* a
         pluginId, action, value ? "true" : "false");
 }
 
-int BuildThreats(char* buf, int bufSize, const char* threats)
+int BuildThreats(char* buf, int bufSize, const char* threats, int32_t liveHp, int32_t liveMaxHp, int32_t liveDef)
 {
     // Envelope only — the compact payload string is produced by EncodeThreats.
+    if (liveHp >= 0 && liveMaxHp > 0) {
+        return snprintf(buf, bufSize,
+            "{\"type\":\"threats\",\"threats\":\"%s\",\"hp\":%d,\"maxHp\":%d,\"def\":%d}",
+            threats, liveHp, liveMaxHp, liveDef);
+    }
     return snprintf(buf, bufSize, "{\"type\":\"threats\",\"threats\":\"%s\"}", threats);
 }
 

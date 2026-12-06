@@ -8,8 +8,8 @@
 //! The DLL writes the original server IP to a temp file
 //! (`rotmg_proxy_target_{PID}.txt`), which we read when a connection arrives.
 
-use crate::packet_parser::{ClientPacketSession, ParsedEvent, ProxySession, ReconnectTarget};
-use crate::AppState;
+use crate::packet_parser::{is_safe_zone_map, ClientPacketSession, ParsedEvent, ProxySession, ReconnectTarget};
+use crate::{AppState, MoveGoalOwner};
 use std::io;
 use std::panic;
 use std::sync::{Arc, Mutex};
@@ -149,21 +149,39 @@ pub fn last_rtt_ms() -> u32 {
     LAST_RTT_MS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-static LAST_STASH_OR_THREAT: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
+const RECENT_THREAT_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+static LAST_STASH_OR_THREAT: Mutex<std::collections::VecDeque<(std::time::Instant, String)>> = Mutex::new(std::collections::VecDeque::new());
 
 fn push_recent_threat(entry: String) {
+    let now = std::time::Instant::now();
     let mut q = LAST_STASH_OR_THREAT.lock().unwrap();
+    while q.front().is_some_and(|(t, _)| now.saturating_duration_since(*t) > RECENT_THREAT_TTL) {
+        q.pop_front();
+    }
     if q.len() >= 12 {
         q.pop_front();
     }
-    q.push_back(entry);
+    q.push_back((now, entry));
+}
+
+fn clear_recent_threats() {
+    LAST_STASH_OR_THREAT.lock().unwrap().clear();
 }
 
 fn dump_recent_threats(tag: &str, hp: i32, max_hp: i32, x: f32, y: f32, map: &str) {
-    let lines: Vec<String> = LAST_STASH_OR_THREAT.lock().unwrap().iter().cloned().collect();
+    let now = std::time::Instant::now();
+    let lines: Vec<(f32, String)> = {
+        let mut q = LAST_STASH_OR_THREAT.lock().unwrap();
+        while q.front().is_some_and(|(t, _)| now.saturating_duration_since(*t) > RECENT_THREAT_TTL) {
+            q.pop_front();
+        }
+        q.iter()
+            .map(|(t, s)| (now.saturating_duration_since(*t).as_secs_f32(), s.clone()))
+            .collect()
+    };
     crate::dlog!("[{tag}] map={map} pos=({x:.1},{y:.1}) hp={hp}/{max_hp} recent_events={}", lines.len());
-    for l in lines {
-        crate::dlog!("[{tag}]   {l}");
+    for (age_s, l) in lines {
+        crate::dlog!("[{tag}]   -{age_s:.1}s {l}");
     }
 }
 
@@ -519,6 +537,7 @@ async fn handle_connection(client: TcpStream, app: AppHandle) -> io::Result<()> 
         .map(|st| st.inner.lock().unwrap().recon_notify.clone());
     let s2c = tokio::spawn(async move {
         let mut session = ProxySession::new();
+        let mut last_cfg_rev: u64 = 0;
         let mut escaped_this_map = false;
         let mut buf = vec![0u8; 65536];
 
@@ -575,10 +594,14 @@ async fn handle_connection(client: TcpStream, app: AppHandle) -> io::Result<()> 
                 }
             };
 
-            // Sync proxy-side plugin config from AppState before processing.
-            if let Some(state) = app_s2c.try_state::<AppState>() {
-                let s = state.inner.lock().unwrap();
-                session.plugin_config = s.proxy_plugin_config.clone();
+            // Sync proxy-side plugin config from AppState only when configuration changes.
+            let cfg_rev = crate::packet_parser::PROXY_CFG_REV.load(std::sync::atomic::Ordering::Acquire);
+            if cfg_rev != last_cfg_rev {
+                if let Some(state) = app_s2c.try_state::<AppState>() {
+                    let s = state.inner.lock().unwrap();
+                    session.plugin_config = s.proxy_plugin_config.clone();
+                    last_cfg_rev = cfg_rev;
+                }
             }
 
             let t0 = std::time::Instant::now();
@@ -748,7 +771,19 @@ pub fn compute_predicted_damage(
     threats: &crate::ipc_bridge::ThreatSnapshot,
     horizon_ms: f32,
 ) -> i32 {
-    if (player.effects & 0x0240_0000) != 0 {
+    compute_predicted_damage_with_guard(player, threats, horizon_ms, false)
+}
+
+/// Burst-aware incoming damage forecast adding conservative headroom for
+/// truncated threat swarms, overlapping AoEs, and clustered shotgun bursts.
+pub fn compute_predicted_damage_with_guard(
+    player: &crate::packet_parser::PlayerState,
+    threats: &crate::ipc_bridge::ThreatSnapshot,
+    horizon_ms: f32,
+    burst_guard: bool,
+) -> i32 {
+    // Invincible (bit 23) | Invulnerable (bit 24)
+    if (player.effects & 0x0180_0000) != 0 {
         return 0;
     }
     let armor_broken = (player.effects & 0x0400_0000) != 0;
@@ -763,6 +798,10 @@ pub fn compute_predicted_damage(
     };
 
     let mut incoming_dmg = 0i32;
+    let mut threat_dmg_sum = 0i32;
+    let mut threat_count = 0i32;
+    let mut max_threat_dmg = 0i32;
+    let mut short_burst_dmg = 0i32;
     for t in &threats.threats {
         if t.t_hit_ms >= 0.0 && t.t_hit_ms <= horizon_ms {
             let raw = t.fallback_damage;
@@ -774,8 +813,22 @@ pub fn compute_predicted_damage(
             if cursed {
                 applied = ((applied as f32) * 1.25).ceil() as i32;
             }
-            incoming_dmg += applied.max(0);
+            let d = applied.max(0);
+            incoming_dmg += d;
+            threat_dmg_sum += d;
+            threat_count += 1;
+            if d > max_threat_dmg {
+                max_threat_dmg = d;
+            }
+            if t.t_hit_ms <= 160.0 {
+                short_burst_dmg += d;
+            }
         }
+    }
+    if threats.truncated && threat_count > 0 {
+        // DLL threat buffer hit capacity (kIpcMaxThreats=32) -> account for shed pellets.
+        let avg = threat_dmg_sum / threat_count;
+        incoming_dmg += (max_threat_dmg * 3).max(avg * 4);
     }
     if threats.ground_raw_damage > 0
         && threats.ground_t_hit_ms >= 0.0
@@ -784,6 +837,7 @@ pub fn compute_predicted_damage(
         incoming_dmg += threats.ground_raw_damage;
     }
     // Include active proxy-tracked AoE bursts landing within horizon_ms that cover (player.x, player.y)
+    let mut aoe_hits = 0i32;
     {
         let now = std::time::Instant::now();
         let mut aoes = ACTIVE_AOES.lock().unwrap();
@@ -793,29 +847,28 @@ pub fn compute_predicted_damage(
             if a.land_at.saturating_duration_since(now) <= horizon_dur {
                 let dx = player.x - a.x;
                 let dy = player.y - a.y;
-                if dx * dx + dy * dy <= a.radius * a.radius {
+                let eff_r = a.radius + 0.40;
+                if dx * dx + dy * dy <= eff_r * eff_r {
                     let mut applied = (a.damage - eff_def).max((a.damage as f32 * 0.1) as i32);
                     if cursed {
                         applied = ((applied as f32) * 1.25).ceil() as i32;
                     }
-                    incoming_dmg += applied.max(0);
+                    let d = applied.max(0);
+                    incoming_dmg += d;
+                    aoe_hits += 1;
+                    if d > max_threat_dmg {
+                        max_threat_dmg = d;
+                    }
                 }
             }
         }
     }
+    if burst_guard && (threat_count >= 2 || (threat_count >= 1 && aoe_hits >= 1) || threats.truncated) {
+        let pct_buf = ((short_burst_dmg as f32) * 0.15).ceil() as i32;
+        let flat_buf = (max_threat_dmg / 3).max(12);
+        incoming_dmg += pct_buf + flat_buf;
+    }
     incoming_dmg
-}
-
-fn is_safe_zone_map(map_name: &str) -> bool {
-    let lower = map_name.to_lowercase();
-    lower.contains("nexus")
-        || lower.contains("vault")
-        || lower.contains("guild hall")
-        || lower.contains("pet yard")
-        || lower.contains("cloth bazaar")
-        || lower.contains("daily quest")
-        || lower.contains("daily login")
-        || lower.is_empty()
 }
 
 enum ClientChatCmd {
@@ -1017,15 +1070,17 @@ async fn handle_client_chat_cmd(
                     let active = !arg.is_empty();
                     *ACTIVE_FOLLOW_NAME.lock().unwrap() = if active { Some(arg.to_string()) } else { None };
                     if let Some(state) = app.try_state::<AppState>() {
-                        let s = state.inner.lock().unwrap();
-                        if s.dll_connected {
-                            if let Some(bridge) = s.bridge.clone() {
-                                if active {
-                                    let _ = bridge.send_feature_value("followEntityName", &serde_json::json!(arg));
-                                }
-                                let _ = bridge.send_feature_value("followEntityActive", &serde_json::json!(active));
-                            }
+                        let mut s = state.inner.lock().unwrap();
+                        s.proxy_plugin_config.follow_entity_active = active;
+                        s.proxy_plugin_config.follow_entity_name = if active { arg.to_string() } else { String::new() };
+                        if active {
+                            s.last_sent_features.insert("followEntityName".to_string(), serde_json::json!(arg));
                         }
+                        s.last_sent_features.insert("followEntityActive".to_string(), serde_json::json!(active));
+                        if !active {
+                            s.clear_walk_goal(MoveGoalOwner::AutoFollow);
+                        }
+                        crate::packet_parser::bump_proxy_cfg_rev();
                     }
                     let msg = if active {
                         format!("Auto-Follow -> {arg}")
@@ -1107,7 +1162,24 @@ async fn handle_client_chat_cmd(
                     let pkt = send_local(session, "No matching portal found nearby.");
                     return client_write.write_all(&pkt).await.is_ok();
                 }
-                _ => {}
+                "/nexus" | "/nex" => {
+                    *AUTO_RECONNECT_ARMED_UNTIL.lock().unwrap() = None;
+                    let mut guard = c2s_shared.lock().await;
+                    let pkt = guard.1.build_escape_packet();
+                    return guard.0.write_all(&pkt).await.is_ok();
+                }
+                "/say" if !arg.is_empty() => {
+                    let mut guard = c2s_shared.lock().await;
+                    let pkt = guard.1.build_player_text_packet(arg);
+                    return guard.0.write_all(&pkt).await.is_ok();
+                }
+                _ => {
+                    if !raw.starts_with('/') {
+                        let mut guard = c2s_shared.lock().await;
+                        let pkt = guard.1.build_player_text_packet(&raw);
+                        return guard.0.write_all(&pkt).await.is_ok();
+                    }
+                }
             }
         }
     }
@@ -1238,7 +1310,7 @@ fn process_server_events(
                 if let Some(state) = app.try_state::<AppState>() {
                     let mut s = state.inner.lock().unwrap();
                     s.proxy_player = Some(player.clone());
-                    if s.proxy_plugin_config.crowd_follow_fallback && s.dll_connected {
+                    if s.proxy_plugin_config.crowd_follow_fallback && s.proxy_plugin_config.follow_entity_active {
                         let mut follow_guard = ACTIVE_FOLLOW_NAME.lock().unwrap();
                         if let Some(ref cur_name) = *follow_guard {
                             let needle = cur_name.to_ascii_lowercase();
@@ -1257,11 +1329,22 @@ fn process_server_events(
                                     })
                                 {
                                     *follow_guard = Some(next_p.name.clone());
-                                    if let Some(ref bridge) = s.bridge {
-                                        let _ = bridge.send_feature_value("followEntityName", &serde_json::json!(next_p.name));
-                                        let _ = bridge.send_feature_value("followEntityActive", &serde_json::json!(true));
-                                    }
+                                    s.proxy_plugin_config.follow_entity_name = next_p.name.clone();
+                                    s.proxy_plugin_config.follow_entity_active = true;
+                                    s.last_sent_features.insert("followEntityName".to_string(), serde_json::json!(next_p.name));
+                                    s.last_sent_features.insert("followEntityActive".to_string(), serde_json::json!(true));
+                                    crate::packet_parser::bump_proxy_cfg_rev();
                                 }
+                            }
+                        }
+                    }
+
+                    // Release completed auto-release walk goals (walk_to_portal / AntiAfk) on arrival.
+                    if s.move_goal_auto_release {
+                        if let Some((gx, gy)) = s.move_goal_xy {
+                            if (player.x - gx).hypot(player.y - gy) <= 0.35 {
+                                let owner = s.move_goal_owner;
+                                s.clear_walk_goal(owner);
                             }
                         }
                     }
@@ -1289,32 +1372,34 @@ fn process_server_events(
                                 s.last_sent_features.insert("clientSpeed".to_string(), v.clone());
                                 let _ = bridge.send_feature_value("clientSpeed", &v);
                             }
+                        }
 
-                            // Auto Follow: steer DLL walkTarget toward named entity
-                            if s.proxy_plugin_config.follow_entity_active
-                                && !s.proxy_plugin_config.follow_entity_name.is_empty()
-                            {
-                                let target_name = &s.proxy_plugin_config.follow_entity_name;
-                                if let Some(ent) = session.entities.values().find(|e| {
-                                    !e.name.is_empty() && e.name.eq_ignore_ascii_case(target_name)
-                                }) {
-                                    let dx = ent.x - player.x;
-                                    let dy = ent.y - player.y;
-                                    if dx * dx + dy * dy > 2.25 {
-                                        let _ = bridge.send_feature_value("walkTargetX", &serde_json::json!(ent.x));
-                                        let _ = bridge.send_feature_value("walkTargetY", &serde_json::json!(ent.y));
-                                        let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(true));
-                                    } else {
-                                        let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(false));
-                                    }
+                        // Auto Follow: steer DLL walkTarget toward named entity (Tier 3; yields to ManualOrPortal)
+                        if s.proxy_plugin_config.follow_entity_active
+                            && !s.proxy_plugin_config.follow_entity_name.is_empty()
+                        {
+                            let follow_pos = session
+                                .entities
+                                .values()
+                                .find(|e| !e.name.is_empty() && e.name.eq_ignore_ascii_case(&s.proxy_plugin_config.follow_entity_name))
+                                .map(|e| (e.x, e.y));
+                            if let Some((fx, fy)) = follow_pos {
+                                let dx = fx - player.x;
+                                let dy = fy - player.y;
+                                if dx * dx + dy * dy > 2.25 {
+                                    s.set_walk_goal(MoveGoalOwner::AutoFollow, fx, fy, false);
                                 } else {
-                                    let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(false));
+                                    s.clear_walk_goal(MoveGoalOwner::AutoFollow);
                                 }
+                            } else {
+                                s.clear_walk_goal(MoveGoalOwner::AutoFollow);
                             }
+                        } else {
+                            s.clear_walk_goal(MoveGoalOwner::AutoFollow);
                         }
                     }
 
-                    // Anti-AFK idle nudge (only when idle >= configured interval and not following/walking)
+                    // Anti-AFK idle nudge (Tier 1; only when idle and no higher-priority walk goal is active)
                     if s.proxy_plugin_config.anti_afk_enabled && player.alive && player.x > 0.0 && player.y > 0.0 {
                         use std::sync::Mutex;
                         static AFK_STATE: Mutex<Option<(f32, f32, std::time::Instant, f32)>> = Mutex::new(None);
@@ -1327,14 +1412,11 @@ fn process_server_events(
                             }
                             Some((lx, ly, ref mut moved_at, ref mut sign)) => {
                                 let moved = (player.x - lx).abs() > 0.15 || (player.y - ly).abs() > 0.15;
-                                if moved {
+                                if moved || s.move_goal_owner != MoveGoalOwner::None {
                                     *afk = Some((player.x, player.y, now, *sign));
-                                } else if now.duration_since(*moved_at).as_secs() >= interval {
-                                    if let Some(bridge) = &s.bridge {
-                                        let nx = player.x + (*sign) * 0.25;
-                                        let _ = bridge.send_feature_value("walkTargetX", &serde_json::json!(nx));
-                                        let _ = bridge.send_feature_value("walkTargetY", &serde_json::json!(player.y));
-                                        let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(true));
+                                } else if now.duration_since(*moved_at).as_secs() >= interval && s.dll_connected {
+                                    let nx = player.x + (*sign) * 0.25;
+                                    if s.set_walk_goal(MoveGoalOwner::AntiAfk, nx, player.y, true) {
                                         *sign = -*sign;
                                         *moved_at = now;
                                     }
@@ -1351,28 +1433,46 @@ fn process_server_events(
                         && (s.proxy_plugin_config.auto_nexus_enabled || s.proxy_plugin_config.auto_eat_enabled);
 
                     if forecast_needed {
+                        let mut eff_player = player.clone();
+                        if let Some(ref threats) = s.latest_threats {
+                            if threats.received_at.elapsed().as_millis() <= 250 {
+                                if let Some(lhp) = threats.live_hp.filter(|&h| h >= 0) {
+                                    eff_player.hp = eff_player.hp.min(lhp);
+                                }
+                                if let Some(lm) = threats.live_max_hp.filter(|&m| m > 0) {
+                                    eff_player.max_hp = eff_player.max_hp.max(lm);
+                                }
+                            }
+                        }
                         let threshold_hp =
-                            (player.max_hp as f32) * (s.proxy_plugin_config.auto_nexus_hp_pct as f32 / 100.0);
-                        let mut predicted_hp = player.hp as f32;
+                            (eff_player.max_hp as f32) * (s.proxy_plugin_config.auto_nexus_hp_pct as f32 / 100.0);
+                        let mut predicted_hp = eff_player.hp as f32;
 
                         if s.proxy_plugin_config.auto_nexus_proj_predict || s.proxy_plugin_config.auto_eat_pre_eat {
                             if let Some(ref threats) = s.latest_threats {
                                 if threats.received_at.elapsed().as_millis() <= 250 {
-                                    let horizon = s.proxy_plugin_config.auto_nexus_pred_time_ms as f32;
-                                    let incoming_dmg = compute_predicted_damage(&player, threats, horizon);
+                                    let rtt_ms = last_rtt_ms_opt().unwrap_or(60) as f32;
+                                    let horizon = (s.proxy_plugin_config.auto_nexus_pred_time_ms as f32).max(rtt_ms + 160.0);
+                                    let incoming_dmg = compute_predicted_damage_with_guard(
+                                        &eff_player,
+                                        threats,
+                                        horizon,
+                                        s.proxy_plugin_config.auto_nexus_burst_guard,
+                                    );
                                     let dodge_active = s.last_sent_features.get("autoDodgeMode").and_then(|v| v.as_i64()).unwrap_or(0) > 0;
-                                    let immobilized = (player.effects & 0x0000_2000) != 0 || (player.effects2 & 0x0000_0008) != 0;
+                                    let immobilized = (eff_player.effects & 0x0000_2000) != 0 || (eff_player.effects2 & 0x0000_0008) != 0;
                                     let floor_ms: f32 = if !dodge_active || immobilized { 160.0 } else { 95.0 };
-                                    let rtt_ms = last_rtt_ms_opt().unwrap_or(0) as f32;
                                     let margin_ms = s.proxy_plugin_config.jit_tick_margin_ms.clamp(5.0, 100.0);
                                     let jit_horizon = crate::packet_parser::jit_effective_window_ms(floor_ms, rtt_ms, margin_ms);
-                                    let committed_dmg = compute_predicted_damage(&player, threats, jit_horizon.min(horizon));
+                                    let committed_dmg = compute_predicted_damage(&eff_player, threats, jit_horizon.min(horizon));
                                     crate::packet_parser::PREDICTED_INCOMING_DMG.store(committed_dmg, std::sync::atomic::Ordering::Relaxed);
-                                    predicted_hp -= incoming_dmg as f32;
+                                    if s.proxy_plugin_config.auto_nexus_proj_predict {
+                                        predicted_hp -= incoming_dmg as f32;
+                                    }
                                     if incoming_dmg > 0 {
                                         crate::dlog!(
-                                            "[auto-nexus] predict hp={}/{} incoming={} pred_hp={:.0} thresh={:.0} threats={}",
-                                            player.hp, player.max_hp, incoming_dmg, predicted_hp, threshold_hp, threats.threats.len()
+                                            "[auto-nexus] predict hp={}/{} incoming={} pred_hp={:.0} thresh={:.0} threats={} trunc={}",
+                                            eff_player.hp, eff_player.max_hp, incoming_dmg, predicted_hp, threshold_hp, threats.threats.len(), threats.truncated
                                         );
                                     }
                                 } else {
@@ -1384,7 +1484,7 @@ fn process_server_events(
                         }
 
                         if s.proxy_plugin_config.auto_nexus_enabled
-                            && ((player.hp as f32) <= threshold_hp || predicted_hp <= threshold_hp)
+                            && ((eff_player.hp as f32) <= threshold_hp || predicted_hp <= threshold_hp)
                         {
                             set_connection_phase(ConnectionPhase::Escaping);
                             dump_recent_threats("ESCAPE-REPLAY", player.hp, player.max_hp, player.x, player.y, &player.map_name);
@@ -1414,18 +1514,10 @@ fn process_server_events(
             ParsedEvent::WalkToBag(target) => {
                 if let Some(state) = app.try_state::<AppState>() {
                     let mut s = state.inner.lock().unwrap();
-                    if let Some((bx, by)) = target {
-                        if let Some(bridge) = &s.bridge {
-                            let _ = bridge.send_feature_value("walkTargetX", &serde_json::json!(bx));
-                            let _ = bridge.send_feature_value("walkTargetY", &serde_json::json!(by));
-                            let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(true));
-                            s.walking_to_bag = true;
-                        }
-                    } else if s.walking_to_bag {
-                        if let Some(bridge) = &s.bridge {
-                            let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(false));
-                        }
-                        s.walking_to_bag = false;
+                    if let Some((bx, by)) = *target {
+                        s.set_walk_goal(MoveGoalOwner::WalkToBag, bx, by, false);
+                    } else {
+                        s.clear_walk_goal(MoveGoalOwner::WalkToBag);
                     }
                 }
             }
@@ -1435,10 +1527,8 @@ fn process_server_events(
                 let _ = app.emit("realm-heroes-left", serde_json::Value::Null);
                 if let Some(state) = app.try_state::<AppState>() {
                     let mut s = state.inner.lock().unwrap();
-                    s.walking_to_bag = false;
-                    if let Some(bridge) = &s.bridge {
-                        let _ = bridge.send_feature_value("walkTargetActive", &serde_json::json!(false));
-                    }
+                    s.force_clear_walk_goal();
+                    s.script_recent_texts.clear();
                 }
                 *escaped_this_map = false;
                 if let Some(sent_at) = LAST_HELLO_AT.lock().unwrap().take() {
@@ -1446,12 +1536,16 @@ fn process_server_events(
                     update_rtt_ema(rtt);
                 }
                 ACTIVE_AOES.lock().unwrap().clear();
-                let safe_zone = matches!(
-                    name.as_str(),
-                    "Nexus" | "Vault" | "Guild Hall" | "Pet Yard" | "Daily Quest Room" | "Cloth Bazaar"
-                );
-                if name == "Nexus" {
-                    set_connection_phase(ConnectionPhase::Nexus);
+                clear_recent_threats();
+                let safe_zone = is_safe_zone_map(name) || (!display_name.is_empty() && is_safe_zone_map(display_name));
+                if safe_zone {
+                    if name.eq_ignore_ascii_case("Nexus") {
+                        set_connection_phase(ConnectionPhase::Nexus);
+                    } else if name.eq_ignore_ascii_case("Vault") {
+                        set_connection_phase(ConnectionPhase::Vaulting);
+                    } else {
+                        set_connection_phase(ConnectionPhase::Nexus);
+                    }
                     *CURRENT_REALM_KEY.lock().unwrap() = None;
                 } else if name.to_ascii_lowercase().contains("realm") {
                     set_connection_phase(ConnectionPhase::Realm);
@@ -1545,22 +1639,28 @@ fn process_server_events(
                         );
                     }
                 }
-                if let Some(state) = app.try_state::<AppState>() {
-                    let s = state.inner.lock().unwrap();
-                    let udodge_active = s.last_sent_features.get("autoDodgeMode").and_then(|v| v.as_i64()) == Some(7)
-                        || s.last_sent_features.get("aoeDangerOverlay").and_then(|v| v.as_bool()) == Some(true);
-                    if s.dll_connected && udodge_active {
-                        if let Some(bridge) = &s.bridge {
-                            let feed = format!(
-                                "{owner_id},{bullet_id},{x:.3},{y:.3},{angle:.4},0,0,0.5,0"
-                            );
-                            let _ = bridge.send_feature_value("udodgePacketShot", &serde_json::json!(feed));
+                if crate::packet_parser::PKT_FEED_SHOT.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        let s = state.inner.lock().unwrap();
+                        let udodge_active = s
+                            .last_sent_features
+                            .get("autoDodgeMode")
+                            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|t| t.parse::<i64>().ok())))
+                            == Some(7)
+                            && s.last_sent_features.get("udodgePacketShot").and_then(|v| v.as_bool()).unwrap_or(true);
+                        if s.dll_connected && udodge_active {
+                            if let Some(bridge) = &s.bridge {
+                                let feed = format!(
+                                    "{owner_id},{bullet_id},{x:.3},{y:.3},{angle:.4},0,0,0.5,0"
+                                );
+                                let _ = bridge.send_feature_value("udodgePacketShot", &serde_json::json!(feed));
+                            }
                         }
                     }
                 }
             }
-            ParsedEvent::Aoe { x, y, radius, damage, effect, duration } => {
-                push_recent_threat(format!("AOE ({x:.1},{y:.1}) r={radius:.1} dmg={damage} eff={effect}"));
+            ParsedEvent::Aoe { x, y, radius, damage, effect, duration, origin_type } => {
+                push_recent_threat(format!("AOE ({x:.1},{y:.1}) r={radius:.1} dmg={damage} eff={effect} src={origin_type}"));
                 if crate::behavior_profile::RECORD_BEHAVIOR.load(std::sync::atomic::Ordering::Relaxed) {
                     let dx = *x - session.player.x;
                     let dy = *y - session.player.y;
@@ -1596,26 +1696,34 @@ fn process_server_events(
                         });
                     }
                 }
-                if let Some(state) = app.try_state::<AppState>() {
-                    let s = state.inner.lock().unwrap();
-                    let udodge_active = s.last_sent_features.get("autoDodgeMode").and_then(|v| v.as_i64()) == Some(7)
-                        || s.last_sent_features.get("aoeDangerOverlay").and_then(|v| v.as_bool()) == Some(true);
-                    if s.dll_connected && udodge_active {
-                        if let Some(bridge) = &s.bridge {
-                            let feed = format!(
-                                "{x:.3},{y:.3},{radius:.3},{damage},{effect},{duration:.3}"
-                            );
-                            let _ = bridge.send_feature_value("udodgeAoePacket", &serde_json::json!(feed));
+                if crate::packet_parser::PKT_FEED_AOE.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        let s = state.inner.lock().unwrap();
+                        let udodge_active = s
+                            .last_sent_features
+                            .get("autoDodgeMode")
+                            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|t| t.parse::<i64>().ok())))
+                            == Some(7)
+                            && s.last_sent_features.get("udodgeAoePacket").and_then(|v| v.as_bool()).unwrap_or(true);
+                        let aoe_overlay = s.last_sent_features.get("aoeDangerOverlay").and_then(|v| v.as_bool()) == Some(true);
+                        if s.dll_connected && (udodge_active || aoe_overlay) {
+                            if let Some(bridge) = &s.bridge {
+                                let feed = format!(
+                                    "{origin_type},{x:.3},{y:.3},{radius:.3},{damage}"
+                                );
+                                let _ = bridge.send_feature_value("udodgeAoePacket", &serde_json::json!(feed));
+                            }
                         }
                     }
                 }
             }
-            ParsedEvent::Reconnect { host, port, game_id, .. } => {
-                eprintln!("[proxy] Reconnect: host={host}, port={port}, gameId={game_id}");
+            ParsedEvent::Reconnect { name, host, port, game_id, .. } => {
+                eprintln!("[proxy] Reconnect: name={name} host={host}, port={port}, gameId={game_id}");
                 if let Some(target) = &session.pending_reconnect {
                     *PENDING_RECONNECT.lock().unwrap() = Some((target.clone(), std::time::Instant::now()));
-                    if *game_id > 0 {
-                        *LAST_DUNGEON_RECONNECT.lock().unwrap() = Some((target.clone(), String::new(), std::time::Instant::now()));
+                    let is_realm = name.to_ascii_lowercase().contains("realm");
+                    if *game_id > 0 && !is_safe_zone_map(name) && !is_realm {
+                        *LAST_DUNGEON_RECONNECT.lock().unwrap() = Some((target.clone(), name.clone(), std::time::Instant::now()));
                     }
                     eprintln!("[proxy] Stored pending reconnect → {}:{}", target.host, target.port);
                 }
@@ -1633,6 +1741,20 @@ fn process_server_events(
                 }
             }
             ParsedEvent::Text { name, text } => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let mut s = state.inner.lock().unwrap();
+                    if s.script_snapshot_active && !text.trim().is_empty() {
+                        s.script_recent_texts.push(crate::ScriptChatMessage {
+                            ts_ms: chrono_or_unix_ms(),
+                            speaker: name.clone(),
+                            text: text.clone(),
+                        });
+                        if s.script_recent_texts.len() > 16 {
+                            let drain = s.script_recent_texts.len() - 16;
+                            s.script_recent_texts.drain(..drain);
+                        }
+                    }
+                }
                 let lower = text.to_ascii_lowercase();
                 if lower.contains("closed this realm")
                     || lower.contains("my minions have failed me")
@@ -1706,7 +1828,7 @@ fn process_server_events(
                         }
                     }
                 }
-                if !sent_via_dll && req.slot == 1 {
+                if !sent_via_dll {
                     ability_uses.push(req.clone());
                 }
             }
@@ -1745,7 +1867,7 @@ fn process_server_events(
             }
             ParsedEvent::TradeEnded => {
                 let m = session.player.map_name.to_ascii_lowercase();
-                if matches!(m.as_str(), "nexus" | "cloth bazaar" | "vault" | "guild hall" | "pet yard" | "daily quest room" | "") {
+                if is_safe_zone_map(&m) {
                     set_connection_phase(ConnectionPhase::Nexus);
                 } else if m.contains("realm") {
                     set_connection_phase(ConnectionPhase::Realm);

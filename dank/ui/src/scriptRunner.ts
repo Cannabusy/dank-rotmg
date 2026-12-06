@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ScriptConfigState } from "./scriptConfig";
 
+export interface ScriptChatMessage {
+  tsMs: number;
+  speaker: string;
+  text: string;
+}
+
 export interface ScriptEntityInfo {
   objectId: number;
   objectType: number;
@@ -28,13 +34,21 @@ export interface ScriptPlayerInfo {
   x: number;
   y: number;
   effects?: number;
+  effects2?: number;
+  equipment?: number[];
+  inventory?: number[];
+  backpack?: number[];
+  hasBackpack?: boolean;
+  quickSlots?: Array<[number, number]>;
 }
 
 export interface ScriptWorldSnapshot {
   dllConnected: boolean;
+  inSafeZone: boolean;
   player: ScriptPlayerInfo | null;
   questObjectId: number | null;
   entities: ScriptEntityInfo[];
+  recentTexts: ScriptChatMessage[];
 }
 
 export interface ScriptSafetyConfig {
@@ -53,6 +67,67 @@ export interface ScriptRunCallbacks {
   onLog: (line: string) => void;
   onStatus: (msg: string) => void;
   onDone: () => void;
+}
+
+const HP_CONSUMABLE_IDS = new Set<number>([
+  2594, 2736, 2795, 1799, 3090, 2623, 3105,
+  2836, 2837, 2838, 2839, 2632, 2633, 2689,
+  3171, 3174, 3268, 3269, 3270, 3271, 3272, 3273, 3274, 3275,
+  16874, 2868, 2870, 2872, 2874, 2876, 3163, 3164, 3265, 3267,
+  9077, 10243, 10244, 48156, 48157, 48158, 48159, 28901, 48095, 23863, 44495,
+]);
+
+const MP_CONSUMABLE_IDS = new Set<number>([
+  2595, 2781, 2796, 2640, 3109,
+  2840, 2841, 2842, 2843, 2634, 2797, 2798, 3172, 3173,
+]);
+
+function normalizeQuickSlots(p: ScriptPlayerInfo | null): Array<{ itemId: number; qty: number }> {
+  if (!p?.quickSlots) return [];
+  return p.quickSlots.map((entry: any) =>
+    Array.isArray(entry)
+      ? { itemId: Number(entry[0] ?? -1), qty: Number(entry[1] ?? 0) }
+      : { itemId: Number(entry?.itemId ?? -1), qty: Number(entry?.qty ?? 0) },
+  );
+}
+
+function countConsumables(p: ScriptPlayerInfo | null, idSet: Set<number>, includeInv = true): number {
+  if (!p) return 0;
+  let total = 0;
+  for (const qs of normalizeQuickSlots(p)) {
+    if (qs.itemId > 0 && idSet.has(qs.itemId)) total += Math.max(0, qs.qty);
+  }
+  if (includeInv) {
+    for (const id of p.inventory ?? []) {
+      if (id > 0 && idSet.has(id)) total += 1;
+    }
+    if (p.hasBackpack) {
+      for (const id of p.backpack ?? []) {
+        if (id > 0 && idSet.has(id)) total += 1;
+      }
+    }
+  }
+  return total;
+}
+
+function countConsumableQuickslotSpace(p: ScriptPlayerInfo | null, idSet: Set<number>): number {
+  if (!p) return 0;
+  const slots = normalizeQuickSlots(p);
+  let space = 0;
+  let hasTyped = false;
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    if (s.itemId > 0 && idSet.has(s.itemId)) {
+      hasTyped = true;
+      space += Math.max(0, 6 - s.qty);
+    }
+  }
+  if (!hasTyped) {
+    for (let i = 0; i < Math.min(2, slots.length); i++) {
+      if (slots[i].itemId <= 0) space += 6;
+    }
+  }
+  return space;
 }
 
 function dist2d(ax: number, ay: number, bx: number, by: number): number {
@@ -179,6 +254,8 @@ export function createDankRuntime(
   const Dank = {
     signal,
     self: {
+      get id() { return getSnap().player?.objectId ?? -1; },
+      get objectId() { return getSnap().player?.objectId ?? -1; },
       get x() { return getSnap().player?.x ?? 0; },
       get y() { return getSnap().player?.y ?? 0; },
       get hp() { return getSnap().player?.hp ?? 0; },
@@ -192,10 +269,27 @@ export function createDankRuntime(
       get level() { return getSnap().player?.level ?? 1; },
       get map() { return getSnap().player?.mapName ?? ""; },
       get effects() { return getSnap().player?.effects ?? 0; },
+      get effects2() { return getSnap().player?.effects2 ?? 0; },
+      get equipment() { return getSnap().player?.equipment ?? [-1, -1, -1, -1]; },
+      get inventory() { return getSnap().player?.inventory ?? [-1, -1, -1, -1, -1, -1, -1, -1]; },
+      get backpack() { return getSnap().player?.backpack ?? []; },
+      get hasBackpack() { return !!getSnap().player?.hasBackpack; },
+      get quickSlots() { return normalizeQuickSlots(getSnap().player); },
+      hpPotCount: (includeInv = true) => countConsumables(getSnap().player, HP_CONSUMABLE_IDS, includeInv),
+      mpPotCount: (includeInv = true) => countConsumables(getSnap().player, MP_CONSUMABLE_IDS, includeInv),
+      hpPotSpace: () => countConsumableQuickslotSpace(getSnap().player, HP_CONSUMABLE_IDS),
+      mpPotSpace: () => countConsumableQuickslotSpace(getSnap().player, MP_CONSUMABLE_IDS),
       isQuiet: () => ((getSnap().player?.effects ?? 0) & 0x0000_0002) !== 0,
       isSlowed: () => ((getSnap().player?.effects ?? 0) & 0x0000_0008) !== 0,
       isSick: () => ((getSnap().player?.effects ?? 0) & 0x0000_0010) !== 0,
+      isStunned: () => ((getSnap().player?.effects ?? 0) & 0x0000_0040) !== 0,
       isParalyzed: () => ((getSnap().player?.effects ?? 0) & 0x0000_2000) !== 0,
+      isArmorBroken: () => ((getSnap().player?.effects ?? 0) & 0x0400_0000) !== 0,
+      isInvulnerable: () => ((getSnap().player?.effects ?? 0) & 0x0180_0000) !== 0,
+      isSilenced: () => ((getSnap().player?.effects2 ?? 0) & 0x0001_0000) !== 0,
+      isWeak: () => ((getSnap().player?.effects ?? 0) & 0x0000_0004) !== 0,
+      isDamaging: () => ((getSnap().player?.effects ?? 0) & 0x0004_0000) !== 0,
+      isBerserk: () => ((getSnap().player?.effects ?? 0) & 0x0008_0000) !== 0,
       survivalBudget: () => {
         const p = getSnap().player;
         const hpPct = p && p.maxHp > 0 ? (p.hp / p.maxHp) * 100 : 100;
@@ -214,8 +308,15 @@ export function createDankRuntime(
     },
     world: {
       map: () => getSnap().player?.mapName ?? "",
+      inSafeZone: () => {
+        const s = getSnap();
+        if (s.inSafeZone) return true;
+        const m = (s.player?.mapName ?? "").toLowerCase().replace(/[._]/g, " ");
+        return m.includes("nexus") || m.includes("vault") || m.includes("guild hall") || m.includes("pet yard") || m.includes("bazaar") || m.includes("daily quest");
+      },
       isNexus: () => (getSnap().player?.mapName ?? "").toLowerCase() === "nexus",
       isVault: () => (getSnap().player?.mapName ?? "").toLowerCase() === "vault",
+      isGuildHall: () => (getSnap().player?.mapName ?? "").toLowerCase().replace(/[._]/g, " ").includes("guild hall"),
       isRealm: () => {
         const m = (getSnap().player?.mapName ?? "").toLowerCase();
         return m.includes("realm") || m === "oryx's castle";
@@ -223,7 +324,18 @@ export function createDankRuntime(
       portals: () => {
         const s = getSnap();
         const px = s.player?.x ?? 0, py = s.player?.y ?? 0;
-        return s.entities.filter((e) => e.isPortal).map((e) => ({ ...wrapEntity(e, px, py), playerCount: 0 }));
+        const players = s.entities.filter((e) => e.isPlayer);
+        return s.entities.filter((e) => e.isPortal).map((e) => {
+          const nearbyPlayers = players.filter((pl) => dist2d(pl.x, pl.y, e.x, e.y) <= 4.5).length;
+          return { ...wrapEntity(e, px, py), playerCount: nearbyPlayers };
+        });
+      },
+      chests: () => {
+        const s = getSnap();
+        const px = s.player?.x ?? 0, py = s.player?.y ?? 0;
+        return s.entities
+          .filter((e) => !e.isPlayer && !e.isPortal && /chest|gift/i.test(e.name))
+          .map((e) => wrapEntity(e, px, py));
       },
       beacons: () => {
         const s = getSnap();
@@ -246,6 +358,13 @@ export function createDankRuntime(
         return s.entities
           .filter((e) => !e.isPlayer && !e.isPortal && e.bagSlots.some((id) => id > 0))
           .map((e) => wrapEntity(e, px, py));
+      },
+      findEntity: (pattern: string | RegExp) => {
+        const s = getSnap();
+        const px = s.player?.x ?? 0, py = s.player?.y ?? 0;
+        const re = pattern instanceof RegExp ? pattern : new RegExp(String(pattern), "i");
+        const e = s.entities.find((x) => !x.isPlayer && re.test(x.name));
+        return e ? wrapEntity(e, px, py) : null;
       },
       quest: () => {
         const s = getSnap();
@@ -334,12 +453,18 @@ export function createDankRuntime(
       setPlugin: (plugin: string, key: string, value: any) =>
         invoke("set_plugin_setting", { plugin, key, value }).catch(() => {}),
       setDodgeMode: (mode: number | string) => {
-        const modeMap: Record<string, string> = {
-          off: "0", "re-plus": "1", replus: "1", "re-sim": "2", quadtree: "3",
-          zdodge: "4", "re++": "5", repp: "5", pjdodge: "6", unified: "7",
+        const modeMap: Record<string, number> = {
+          off: 0, "re-plus": 1, replus: 1, "re-sim": 2, quadtree: 3,
+          zdodge: 4, "re++": 5, repp: 5, pjdodge: 6, unified: 7,
         };
-        const resolved = typeof mode === "string" ? (modeMap[mode.toLowerCase()] ?? mode) : String(mode);
-        invoke("set_plugin_setting", { plugin: "auto-dodge", key: "autoDodgeMode", value: resolved }).catch(() => {});
+        const resolved = typeof mode === "string"
+          ? (modeMap[mode.toLowerCase()] ?? Number(mode))
+          : Number(mode);
+        invoke("set_plugin_setting", {
+          plugin: "auto-dodge",
+          key: "autoDodgeMode",
+          value: Number.isFinite(resolved) ? resolved : 0,
+        }).catch(() => {});
       },
       setSafeWalk: (enabled: boolean) =>
         invoke("set_plugin_setting", { plugin: "safe-walk", key: "enabled", value: !!enabled }).catch(() => {}),
@@ -353,12 +478,144 @@ export function createDankRuntime(
       swapouts: scriptConfig?.swapouts ?? [-1, -1, -1, -1],
       stopBreak: scriptConfig?.stopBreak ?? null,
     },
+    chat: {
+      say: (text: string) => safeCommand(String(text || "").trim()),
+      command: (cmd: string) => safeCommand(String(cmd || "").trim()),
+      recentTexts: (windowMs = 15000) => {
+        const cutoff = Date.now() - Math.max(500, windowMs);
+        return (getSnap().recentTexts ?? []).filter((m) => m.tsMs >= cutoff);
+      },
+    },
     tactical: {
       autoScaleDodge: () => {
         const b = Dank.self.survivalBudget();
         invoke("set_plugin_setting", { plugin: "auto-dodge", key: "udodgeHitScale", value: b.recommendedHitScale }).catch(() => {});
         invoke("set_plugin_setting", { plugin: "auto-dodge", key: "udodgeEnemyStandoff", value: b.recommendedStandoff }).catch(() => {});
         return b;
+      },
+      bossIntel: () => {
+        const s = getSnap();
+        const px = s.player?.x ?? 0, py = s.player?.y ?? 0;
+        const map = (s.player?.mapName ?? "").toLowerCase();
+        const budget = Dank.self.survivalBudget();
+        const q = s.questObjectId != null ? s.entities.find((x) => x.objectId === s.questObjectId) : null;
+        const recent = (s.recentTexts ?? []).filter((m) => Date.now() - m.tsMs <= 10000);
+        const joinedText = recent.map((m) => m.text.toLowerCase()).join(" | ");
+        const counterEntity = s.entities.some(
+          (e) => (e.objectType === 0x660d || e.objectType === 0x660e) && dist2d(px, py, e.x, e.y) <= 24,
+        );
+        const chest = s.entities.find(
+          (e) => !e.isPlayer && !e.isPortal && e.hp > 0 && /test chest|event chest|potion chest|chest/i.test(e.name),
+        );
+        const qHpPct = q && q.maxHp > 0 ? (q.hp / q.maxHp) * 100 : 100;
+        const qInvuln = q ? (q.effects & 0x01a0_0000) !== 0 : false;
+
+        let phase: string = "DPS";
+        let pauseAutoFire = false;
+        let orbitHint: string = "standoff";
+        let standoff = budget.recommendedStandoff;
+        let hitScale = budget.recommendedHitScale;
+        let lockId: number | null = q && q.hp > 0 ? q.objectId : null;
+        let preferredSpot: { x: number; y: number } | null = null;
+        let dungeonKind = "generic";
+
+        if (map.includes("sanctuary")) dungeonKind = "o3";
+        else if (map.includes("shatters")) dungeonKind = "shatters";
+        else if (map.includes("moonlight")) dungeonKind = "moonlight";
+        else if (map.includes("void") || map.includes("cultist") || map.includes("lost halls")) dungeonKind = "halls";
+        else if (map.includes("fungal") || map.includes("crystal")) dungeonKind = "cavern";
+        else if (map.includes("nest")) dungeonKind = "nest";
+        else if (map.includes("kogbold")) dungeonKind = "kogbold";
+
+        if (chest) {
+          phase = "CHEST_PHASE";
+          pauseAutoFire = false;
+          standoff = 3.5;
+          lockId = chest.objectId;
+          preferredSpot = { x: chest.x, y: chest.y };
+        } else if (counterEntity || /counter|patience|hold fire|do not attack|do not shoot/i.test(joinedText)) {
+          phase = "COUNTER_HOLD";
+          pauseAutoFire = true;
+          standoff = Math.max(standoff, 7.5);
+          hitScale = Math.max(hitScale, 1.18);
+          orbitHint = "group-safe";
+        } else if (qInvuln) {
+          phase = "HOLD_FIRE";
+          pauseAutoFire = true;
+          standoff = Math.max(standoff, 6.2);
+          hitScale = Math.max(hitScale, 1.12);
+        }
+
+        if (!chest && dungeonKind === "o3") {
+          if (/celestial|behold|heaven|exalt/i.test(joinedText) && phase !== "COUNTER_HOLD") {
+            phase = "ROTATE";
+            orbitHint = "celestial-rotate";
+            standoff = 6.8;
+            hitScale = Math.max(hitScale, 1.18);
+            if (qInvuln) pauseAutoFire = true;
+          } else if (/miasma|disintegrate/i.test(joinedText)) {
+            phase = "ROTATE";
+            orbitHint = "miasma-clockwise";
+            standoff = 5.6;
+            hitScale = Math.max(hitScale, 1.18);
+          } else if (qHpPct <= 30 && phase === "DPS") {
+            phase = "SURVIVE";
+            standoff = Math.max(standoff, 6.5);
+            hitScale = Math.max(hitScale, 1.16);
+          }
+        } else if (!chest && dungeonKind === "shatters") {
+          if (/accuse|crown|royal|patience|inferno/i.test(joinedText)) {
+            phase = phase === "COUNTER_HOLD" ? "COUNTER_HOLD" : "SURVIVE";
+            standoff = Math.max(standoff, 7.2);
+            hitScale = Math.max(hitScale, 1.18);
+          }
+        } else if (!chest && dungeonKind === "moonlight") {
+          // Moonlight Village: prioritize lantern / safe-zone followers during invuln phases
+          const lantern = s.entities.find((e) => !e.isPlayer && !e.isPortal && /lantern|flame|spirit/i.test(e.name));
+          if (lantern) {
+            preferredSpot = { x: lantern.x, y: lantern.y };
+            orbitHint = "follow-lantern";
+          }
+          if (qInvuln) {
+            phase = "ROTATE";
+            pauseAutoFire = true;
+            standoff = Math.max(standoff, 5.2);
+            hitScale = Math.max(hitScale, 1.18);
+          }
+        }
+
+        // Compute nearby group centroid as default rally anchor for chaining / group safety
+        const allies = s.entities.filter((e) => e.isPlayer && s.player && e.objectId !== s.player.objectId);
+        let groupCenter: { x: number; y: number } | null = null;
+        if (allies.length > 0) {
+          let sx = 0, sy = 0;
+          for (const a of allies) { sx += a.x; sy += a.y; }
+          groupCenter = { x: sx / allies.length, y: sy / allies.length };
+          if (!preferredSpot && orbitHint === "group-safe") {
+            preferredSpot = groupCenter;
+          }
+        }
+
+        // Identify chained continuation portals (excluding Realm/Nexus return gates)
+        const nextPortals = Dank.world.portals()
+          .filter((p) => !/^(nexus|realm of the mad god|glowing realm|guild hall|vault|bazaar)/i.test(p.name))
+          .sort((a, b) => (b.playerCount - a.playerCount) || (a.distance - b.distance));
+
+        return {
+          dungeonKind,
+          phase,
+          pauseAutoFire,
+          orbitHint,
+          standoffTiles: standoff,
+          hitScale,
+          lockId,
+          preferredSpot,
+          groupCenter,
+          allyCount: allies.length,
+          quest: q ? { ...wrapEntity(q, px, py), hpPct: qHpPct, isInvulnerable: qInvuln } : null,
+          chest: chest ? wrapEntity(chest, px, py) : null,
+          nextPortals,
+        };
       },
     },
     loot: {
@@ -563,13 +820,14 @@ export async function runDankScript(
   scriptConfig?: ScriptConfigState,
 ): Promise<void> {
   const sb = scriptConfig?.stopBreak;
+  const allowNexusLoop = Boolean(scriptConfig?.values?.allowNexusLoop);
   const effSafety: ScriptSafetyConfig = sb
     ? {
         guardHpPct: sb.stopOnLowHp ? sb.lowHpPct : 0,
-        stopOnNexus: sb.stopOnNexus,
+        stopOnNexus: allowNexusLoop ? false : sb.stopOnNexus,
         enforceSafeWalk: Boolean(scriptConfig?.values?.enforceSafeWalk ?? safety.enforceSafeWalk),
       }
-    : safety;
+    : { ...safety, stopOnNexus: allowNexusLoop ? false : safety.stopOnNexus };
   const startedAtMs = Date.now();
   await invoke("set_script_active", { active: true }).catch(() => {});
   cb.onLog(
@@ -579,7 +837,7 @@ export async function runDankScript(
     invoke("set_plugin_setting", { plugin: "safe-walk", key: "enabled", value: true }).catch(() => {});
   }
 
-  let snap: ScriptWorldSnapshot = { dllConnected: false, player: null, questObjectId: null, entities: [] };
+  let snap: ScriptWorldSnapshot = { dllConnected: false, inSafeZone: true, player: null, questObjectId: null, entities: [], recentTexts: [] };
   let wasOutsideNexus = false;
 
   const checkSafetyGuards = (): string | null => {
@@ -592,11 +850,12 @@ export async function runDankScript(
     const p = snap.player;
     if (!p) return null;
     const isNexus = p.mapName.toLowerCase() === "nexus";
+    const inSafe = snap.inSafeZone || isNexus;
     if (!isNexus && p.mapName) wasOutsideNexus = true;
     if (effSafety.stopOnNexus && wasOutsideNexus && isNexus) {
       return `Safety Guard: Returned to Nexus — halting script.`;
     }
-    if (effSafety.guardHpPct > 0 && p.maxHp > 0 && !isNexus) {
+    if (effSafety.guardHpPct > 0 && p.maxHp > 0 && !inSafe) {
       const pct = (p.hp / p.maxHp) * 100;
       if (pct < effSafety.guardHpPct) {
         return `Safety Guard: HP ${pct.toFixed(0)}% < ${effSafety.guardHpPct}% — halting script.`;

@@ -6,6 +6,7 @@
 #include "features/combat/enemytracker/EnemyTracker.h"
 #include "gui/tabs/TestTAB.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -49,6 +50,7 @@ struct TierState {
     int32_t bestHp   = -1;
     float   bestX = 0.f, bestY = 0.f;
     float   bestVx = 0.f, bestVy = 0.f;
+    float   bestVelConf = 1.f;
     int32_t bestId = 0;
     int32_t bestObjType = 0;
     bool    found = false;
@@ -56,7 +58,7 @@ struct TierState {
 
 static void TierUpdate(TierState& tier, bool useHighestHp,
                        float distSq, int32_t hp,
-                       float x, float y, float vx, float vy,
+                       float x, float y, float vx, float vy, float velConf,
                        int32_t id, int32_t objType)
 {
     bool better = false;
@@ -70,7 +72,52 @@ static void TierUpdate(TierState& tier, bool useHighestHp,
     if (!better) return;
     tier.found = true; tier.bestDist = distSq; tier.bestHp = hp;
     tier.bestX = x; tier.bestY = y; tier.bestVx = vx; tier.bestVy = vy;
+    tier.bestVelConf = velConf;
     tier.bestId = id; tier.bestObjType = objType;
+}
+
+static void ComputeSmartLeadTarget(float playerX, float playerY,
+                                   float ex, float ey,
+                                   float evxMs, float evyMs, float velConf,
+                                   const WeaponProfile& weapon,
+                                   float& outX, float& outY)
+{
+    const float rawVx = evxMs * 1000.f;
+    const float rawVy = evyMs * 1000.f;
+    const float vSq = rawVx * rawVx + rawVy * rawVy;
+    if (!(vSq > 1e-4f)) {
+        outX = ex;
+        outY = ey;
+        return;
+    }
+    const float vMag = std::sqrt(vSq);
+    if (vMag > 30.f) {
+        outX = ex;
+        outY = ey;
+        return;
+    }
+    const float clampScale = (vMag > 20.f) ? (20.f / vMag) : 1.f;
+    const float conf = std::clamp(velConf, 0.25f, 1.f);
+    // Keep full speed direction vector; use confidence to cap max lead horizon on
+    // jittery/reversing targets so rapid direction changes track tightly without under-aiming steady orbits.
+    const float vxTps = rawVx * clampScale;
+    const float vyTps = rawVy * clampScale;
+    const float spd = (weapon.avgSpeedTps > 0.1f) ? weapon.avgSpeedTps : 12.f;
+    const float weaponMaxLead = (weapon.lifetimeMs > 0.f) ? (weapon.lifetimeMs / 1000.f) : 1.35f;
+    const float confLeadCap = 0.22f + 0.88f * conf;
+    const float maxLead = (std::min)(weaponMaxLead, confLeadCap);
+    float predX = ex, predY = ey;
+    const float t = AimMath::QuadraticIntercept(playerX, playerY, ex, ey, vxTps, vyTps, spd, predX, predY, maxLead);
+    if (t > 0.f) {
+        // Apply clean intercept up to ~0.40s (weighted by direction confidence) and softly compress long tails.
+        const float rawDamp = (t <= 0.40f) ? 1.f : (0.40f + (t - 0.40f) * 0.65f) / t;
+        const float damp = rawDamp * (0.35f + 0.65f * conf);
+        outX = ex + (predX - ex) * damp;
+        outY = ey + (predY - ey) * damp;
+    } else {
+        outX = ex;
+        outY = ey;
+    }
 }
 
 } // namespace
@@ -99,12 +146,7 @@ Result Select(const Config& cfg,
             r.enemyId = e.id;
             r.objType = e.objType;
 
-            const float vxTps = e.vx * 1000.f, vyTps = e.vy * 1000.f;
-            const float spd      = (weapon.avgSpeedTps > 0.1f) ? weapon.avgSpeedTps : 10.f;
-            const float maxLead  = (weapon.lifetimeMs  > 0.f)  ? weapon.lifetimeMs / 1000.f : 2.f;
-            if (vxTps != 0.f || vyTps != 0.f)
-                AimMath::QuadraticIntercept(playerX, playerY, e.x, e.y, vxTps, vyTps, spd, r.aimX, r.aimY, maxLead);
-            else { r.aimX = e.x; r.aimY = e.y; }
+            ComputeSmartLeadTarget(playerX, playerY, e.x, e.y, e.vx, e.vy, e.velConfidence, weapon, r.aimX, r.aimY);
             return r;
         }
         // Lock gone (dead or not in the snapshot) — fall through to normal selection
@@ -147,7 +189,16 @@ Result Select(const Config& cfg,
 
         {
             const float pdx = e.x - playerX, pdy = e.y - playerY;
-            if (pdx * pdx + pdy * pdy > maxWeaponRangeSq) goto next_entry;
+            const float pDistSq = pdx * pdx + pdy * pdy;
+            if (pDistSq > maxWeaponRangeSq) {
+                // Allow acquiring a farther enemy when it is actively closing into weapon reach.
+                const float approachReach = maxRange + std::min(3.5f, std::max(1.5f, cfg.rangeLeadBias + 1.5f));
+                if (pDistSq > approachReach * approachReach) goto next_entry;
+                const float rVx = e.vx * 1000.f, rVy = e.vy * 1000.f;
+                const float futureX = e.x + rVx * 0.45f, futureY = e.y + rVy * 0.45f;
+                const float fdx = futureX - playerX, fdy = futureY - playerY;
+                if (fdx * fdx + fdy * fdy > maxWeaponRangeSq) goto next_entry;
+            }
 
             const float dx = e.x - refX, dy = e.y - refY;
             const float distSq = dx * dx + dy * dy;
@@ -158,16 +209,16 @@ Result Select(const Config& cfg,
             const bool isFallback   = IsFallbackType(e.objType);
 
             if (cfg.prioritizeBosses && isQuest && !whitelisted) {
-                TierUpdate(quest, useHighestHp, distSq, e.hp, e.x, e.y, e.vx, e.vy, e.id, e.objType);
+                TierUpdate(quest, useHighestHp, distSq, e.hp, e.x, e.y, e.vx, e.vy, e.velConfidence, e.id, e.objType);
             } else if (e.isInvulnerable) {
                 // Only reachable when shootInvulnerable == true (filtered above otherwise)
-                TierUpdate(invuln, useHighestHp, distSq, e.hp, e.x, e.y, e.vx, e.vy, e.id, e.objType);
+                TierUpdate(invuln, useHighestHp, distSq, e.hp, e.x, e.y, e.vx, e.vy, e.velConfidence, e.id, e.objType);
             } else if (isFallback) {
-                TierUpdate(fallback, useHighestHp, distSq, e.hp, e.x, e.y, e.vx, e.vy, e.id, e.objType);
+                TierUpdate(fallback, useHighestHp, distSq, e.hp, e.x, e.y, e.vx, e.vy, e.velConfidence, e.id, e.objType);
             } else {
                 // Normal tier: non-quest, non-fallback, non-invuln, and
                 // whitelisted-quest or prioritizeBosses-off quest entities
-                TierUpdate(normal, useHighestHp, distSq, e.hp, e.x, e.y, e.vx, e.vy, e.id, e.objType);
+                TierUpdate(normal, useHighestHp, distSq, e.hp, e.x, e.y, e.vx, e.vy, e.velConfidence, e.id, e.objType);
             }
         }
         next_entry:;
@@ -187,17 +238,10 @@ Result Select(const Config& cfg,
     r.enemyId = winner->bestId;
     r.objType = winner->bestObjType;
 
-    // Apply lead prediction
-    const float vxTps   = winner->bestVx * 1000.f;
-    const float vyTps   = winner->bestVy * 1000.f;
-    const float spd     = (weapon.avgSpeedTps > 0.1f) ? weapon.avgSpeedTps : 10.f;
-    const float maxLead = (weapon.lifetimeMs  > 0.f)  ? weapon.lifetimeMs / 1000.f : 2.f;
-    if (vxTps != 0.f || vyTps != 0.f)
-        AimMath::QuadraticIntercept(playerX, playerY,
-                                    winner->bestX, winner->bestY,
-                                    vxTps, vyTps, spd,
-                                    r.aimX, r.aimY, maxLead);
-    else { r.aimX = winner->bestX; r.aimY = winner->bestY; }
+    // Apply damped/confidence-weighted lead prediction
+    ComputeSmartLeadTarget(playerX, playerY, winner->bestX, winner->bestY,
+                           winner->bestVx, winner->bestVy, winner->bestVelConf,
+                           weapon, r.aimX, r.aimY);
 
     return r;
 }

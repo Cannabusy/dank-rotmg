@@ -579,9 +579,16 @@ int CollectStandoffDiscs(const DangerMap& map, Standoff::Disc* out)
 {
     int n = 0;
     if (map.enemyStandoff == Standoff::Mode::Off) return 0;
+    float lootX = 0.f, lootY = 0.f;
+    const bool hasLoot = DangerPlanner::GetLootGoal(lootX, lootY);
     for (int i = 0; i < map.enemyCount && n < Standoff::kMaxDiscs; ++i) {
         const EnemyBlocker& e = map.enemies[i];
         if (e.standoffCore <= 0.f && e.standoffBand <= 0.f) continue;
+        // Do not repel the player away from a bag drop or chest we are actively looting.
+        if (hasLoot) {
+            const float dx = e.pos.x - lootX, dy = e.pos.y - lootY;
+            if (dx * dx + dy * dy <= 9.0f) continue;
+        }
         Standoff::Disc& d = out[n++];
         d.x = e.pos.x; d.y = e.pos.y; d.core = e.standoffCore; d.band = e.standoffBand;
     }
@@ -1039,27 +1046,13 @@ void Tick(void* player, float px, float py, float dt)
             walkActive = false;
         }
     }
-    // Parallel ExternalGoal (scripts / BagLooter / FollowMouse): if no explicit
-    // WalkGoal or WASD override is active, let UDodge route to ExternalGoal
-    // while continuously micro-dodging incoming threats.
-    if (!walkActive && !wasdActive) {
-        float extX = 0.f, extY = 0.f;
-        if (DangerPlanner::GetExternalGoal(extX, extY)) {
-            const float edx = extX - px, edy = extY - py;
-            if (std::sqrt(edx * edx + edy * edy) > kUWalkArriveTiles) {
-                walkX = extX;
-                walkY = extY;
-                walkActive = true;
-            }
-        }
-    }
-
-    // ── Follow-player (Shift+Click on another player) ────────────────────────
+    // ── Follow-player (Shift+Click on another player, Tier 3) ───────────────
     // Resolve the followed player's LIVE position (throttled ~20 Hz; the entity is
     // read straight from the world dict, not the stale WorldTAB snapshot) and walk
     // toward them at a standoff, reusing the SAME nav-A* / walk-to pipeline below.
     // Only when no walk-to goal and no WASD is active. The goal tracks them each
     // tick; when caught up (within standoff) we hold, and resume when they move off.
+    bool followHolding = false;
     const int32_t followId = DangerPlanner::GetFollowPlayer();
     if (followId != 0 && !walkActive && !wasdActive) {
         static ULONGLONG s_lastFollowMs = 0;
@@ -1101,6 +1094,26 @@ void Tick(void* player, float px, float py, float dt)
                 walkX = px + tox * inv * (dist - kFollowStandoff);
                 walkY = py + toy * inv * (dist - kFollowStandoff);
                 walkActive = true;   // drive via the walk-to / nav pipeline below
+            } else {
+                followHolding = true;
+            }
+        }
+    }
+
+    // ── BagLooter (Tier 4): higher priority than EnemyLock, below WalkGoal/Follow
+    bool lootActive = false;
+    bool lootHolding = false;
+    if (!walkActive && !wasdActive && !followHolding) {
+        float lx = 0.f, ly = 0.f;
+        if (DangerPlanner::GetLootGoal(lx, ly)) {
+            const float ldx = lx - px, ldy = ly - py;
+            if (std::sqrt(ldx * ldx + ldy * ldy) > kUWalkArriveTiles) {
+                walkX = lx;
+                walkY = ly;
+                walkActive = true;
+                lootActive = true;
+            } else {
+                lootHolding = true;
             }
         }
     }
@@ -1129,7 +1142,7 @@ void Tick(void* player, float px, float py, float dt)
     constexpr float kRingPlanReachTiles = kUPathMaxRadCells * kUPathCellTiles - 2.0f;
     bool  ringApproach = false;
     float ringOuter = 0.f, ringInner = 0.f;
-    if (!walkActive && !wasdActive && g_map.hasLock) {
+    if (!walkActive && !wasdActive && !followHolding && !lootHolding && g_map.hasLock) {
         const LockGeometry lg = ComputeLockGeometry(settings, g_map.lockBand);
         const float dist = Len(Sub(in.player, g_map.lockPos));
         if (g_map.lockId != g_lockApproachId) {
@@ -1181,10 +1194,10 @@ void Tick(void* player, float px, float py, float dt)
     } else if (walkActive) {
         float wcx = 0.f, wcy = 0.f; bool commanded = false;
         DangerPlanner::GetWalkGoal(wcx, wcy, commanded);
-        objective.kind     = commanded ? Telemetry::Objective::WalkTo : Telemetry::Objective::Follow;
-        objective.targetId = commanded ? 0 : followId;
+        objective.kind     = (commanded || lootActive) ? Telemetry::Objective::WalkTo : Telemetry::Objective::Follow;
+        objective.targetId = (commanded || lootActive) ? 0 : followId;
         objective.target   = { walkX, walkY };
-    } else if (g_map.hasLock) {
+    } else if (!followHolding && !lootHolding && g_map.hasLock) {
         objective.kind     = Telemetry::Objective::Lock;
         objective.targetId = g_map.lockId;
         objective.target   = g_map.lockPos;
@@ -1198,7 +1211,9 @@ void Tick(void* player, float px, float py, float dt)
     g_globalRawActive = globalPointActive;
     // ENEMY STANDOFF: hand the D* navigator the same discs the nav A* rasterises,
     // so both navigators route around a pack under one rule.
-    {
+    if (lootActive || lootHolding) {
+        Movement::Nav::Runtime::SetStandoff(nullptr, 0);
+    } else {
         Standoff::Disc discs[Standoff::kMaxDiscs];
         const int discCount = CollectStandoffDiscs(g_map, discs);
         Movement::Nav::Router::StandoffDisc routerDiscs[Standoff::kMaxDiscs];
@@ -1434,7 +1449,7 @@ void Tick(void* player, float px, float py, float dt)
         goal.active = true;
         goal.walkTo = true;
         goal.pos = navStep;
-    } else if (g_map.hasLock) {
+    } else if (!followHolding && !lootHolding && g_map.hasLock) {
         const LockGeometry lg = ComputeLockGeometry(settings, g_map.lockBand);
         const float innerStandoff = lg.innerStandoff;
         const float engagementRange = lg.engagementRange;

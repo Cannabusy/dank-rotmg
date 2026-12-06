@@ -228,6 +228,24 @@ float StandoffGap(const StandoffSet& s, Vec2 p)
     return best;
 }
 
+// Measure local arena openness in [0, 1] by probing 8 compass headings at ~1.1 and 2.2 tiles.
+// Keeps safe moves out of dead-end corners and guides trapped fallback moves back into open room.
+float LocalOpenness(const MapInput& in, Vec2 p)
+{
+    static constexpr float kDirX[8] = { 1.f, -1.f, 0.f,  0.f, 0.70710678f,  0.70710678f, -0.70710678f, -0.70710678f };
+    static constexpr float kDirY[8] = { 0.f,  0.f, 1.f, -1.f, 0.70710678f, -0.70710678f,  0.70710678f, -0.70710678f };
+    int open = 0;
+    for (int k = 0; k < 8; ++k) {
+        const Vec2 p1{ p.x + kDirX[k] * 1.1f, p.y + kDirY[k] * 1.1f };
+        if (CanOccupyAt(in, p1)) {
+            ++open;
+            const Vec2 p2{ p.x + kDirX[k] * 2.2f, p.y + kDirY[k] * 2.2f };
+            if (CanOccupyAt(in, p2)) ++open;
+        }
+    }
+    return static_cast<float>(open) / 16.f;
+}
+
 // Smart-direction score over the SAFE set only (safety already guaranteed for
 // every candidate scored here, so these terms only choose AMONG safe points and
 // can never trade safety away). Baked weights (kSolve*), NO user sliders.
@@ -945,7 +963,9 @@ void Solve(const MapInput& in, float moveBudgetTiles, const Goal& goal,
         Cand sc = cands[i];
         sc.threaded = tempSafe;
         if (tempSafe) sc.clr = std::max(sc.clr, kUDurablePocketMargin);
-        const float s = ScoreCand(sc, in.player, goal, flow, prevDir, b);
+        const float open = LocalOpenness(in, sc.pos);
+        const float cornerPen = (open < 0.65f) ? (0.65f - open) * 2.1f : 0.f;
+        const float s = ScoreCand(sc, in.player, goal, flow, prevDir, b) - cornerPen;
         // Anti-jitter commitment tiebreak (plan 94): a clearly better SAFE cell is
         // taken outright; two SAFE cells within kSolveReflexHystEps of each other are
         // a near-tie, broken toward the committed heading so the reflex stops toggling
@@ -985,6 +1005,7 @@ void Solve(const MapInput& in, float moveBudgetTiles, const Goal& goal,
     // pocket so we head for the gap, not a dead end. Clearance still leads so we
     // never step into materially worse danger just to chase the pocket.
     const float standClr = Core::PointSafety(in, in.player);
+    const float standOpen = LocalOpenness(in, in.player);
     const float playerToPocket = pocketFound ? Len(Sub(in.player, pocketPos)) : 0.f;
     int best2 = -1;
     float best2Time = -1.f;
@@ -1009,6 +1030,7 @@ void Solve(const MapInput& in, float moveBudgetTiles, const Goal& goal,
     FallbackCandidate fbCands[kMaxCandidates];
     int fbOrig[kMaxCandidates];
     float fbDmg[kMaxCandidates];
+    float fbOpen[kMaxCandidates];
     int fbCount = 0;
     for (int i = 0; i < n; ++i) {
         // Escaping a body may require several budgets. Admit outward progress
@@ -1029,7 +1051,8 @@ void Solve(const MapInput& in, float moveBudgetTiles, const Goal& goal,
         const float candDmg = Core::Temporal::EstimateDwellDamage(ctx, in.player, effSpeed,
                                                                   cands[i].pos, kUDwellMs)
                             + (endHazard ? 120.f : 0.f);
-        float val = cands[i].clr - candDmg * 0.05f;
+        const float open = LocalOpenness(in, cands[i].pos);
+        float val = cands[i].clr - candDmg * 0.05f + (open - standOpen) * 2.6f;
         if (endHazard) val -= 50.f;
         if (cands[i].tileFactor < 0.99f)
             val -= kSolveSlowTileW * (1.f - cands[i].tileFactor);
@@ -1049,33 +1072,52 @@ void Solve(const MapInput& in, float moveBudgetTiles, const Goal& goal,
         fbCands[fbCount] = FallbackCandidate{ cands[i].dir, cands[i].moveDist, val, safeTime };
         fbOrig[fbCount] = i;
         fbDmg[fbCount] = candDmg;
+        fbOpen[fbCount] = open;
         ++fbCount;
     }
     // Avoid an earlier projectile collision before optimizing destination
     // clearance. If every path is already exposed, geometry still selects
     // progress out instead of freezing inside the threat. See
     // SelectFallbackCandidate for the udodgeFallbackSidestep ranking.
-    const int pick = SelectFallbackCandidate(fbCands, fbCount, radialRef,
-                                             in.settings.fallbackSidestep, standTime);
+    int pick = SelectFallbackCandidate(fbCands, fbCount, radialRef,
+                                         in.settings.fallbackSidestep, standTime);
+    // Corner-trap rescue: if SelectFallbackCandidate rejected all candidates because
+    // standTime couldn't be strictly beaten while ALREADY taking danger/cornered, break
+    // out along the least-damaging, highest-openness path instead of freezing in Surrounded.
+    if (pick < 0 && fbCount > 0 && (standClr < 0.f || standOpen < 0.50f || standTime <= 1.f)) {
+        float bestRescue = -kHugeClearance;
+        for (int k = 0; k < fbCount; ++k) {
+            if (fbCands[k].moveDist <= 1e-3f) continue;
+            const float score = fbCands[k].safeTime * 0.04f - fbDmg[k] * 0.06f + fbCands[k].val + fbOpen[k] * 2.0f;
+            if (score > bestRescue) { bestRescue = score; pick = k; }
+        }
+    }
     float best2Dmg = standDmg;
+    float best2Open = standOpen;
     if (pick >= 0) {
         best2 = fbOrig[pick];
         best2Time = fbCands[pick].safeTime;
         best2Dmg = fbDmg[pick];
+        best2Open = fbOpen[pick];
     }
 
     if (best2 >= 0) {
         const Cand& w = cands[best2];
         // Move only if it actually helps: strictly higher clearance than standing,
-        // OR lower incoming damage, OR stepping off a hazard tile, OR toward the pocket
-        // without walking into strictly worse damage.
+        // OR lower incoming damage, OR stepping off a hazard tile, OR breaking out of a
+        // trapped corner / pocket / retreat corridor.
         const float progToward = pocketFound
             ? playerToPocket - Len(Sub(w.pos, pocketPos)) : 0.f;
         const float backProg = route.retreatValid
             ? Len(Sub(in.player, route.retreatPos)) - Len(Sub(w.pos, route.retreatPos)) : 0.f;
+        const bool cornerBreakout = (standClr < 0.f || standOpen < 0.50f)
+            && w.moveDist > 1e-3f
+            && (best2Open > standOpen + 0.08f || best2Dmg + 2.f < standDmg || (route.retreatValid && backProg > 0.1f));
         const bool avoidsMoreDmg = (best2Dmg <= standDmg + 10.f) ||
-                                   (standingInHazard && !DamagingAt(in, w.pos));
+                                   (standingInHazard && !DamagingAt(in, w.pos)) ||
+                                   (cornerBreakout && best2Dmg <= standDmg + 35.f);
         const bool helps = avoidsMoreDmg && (
+                           cornerBreakout ||
                            best2Time > standTime || best2Dmg + 10.f < standDmg ||
                            (standingInHazard && !DamagingAt(in, w.pos)) ||
                            w.clr > standClr + 1e-3f ||

@@ -9,8 +9,11 @@ namespace SpeedHack {
 
     void  Tick();                    // lazily resolves and installs hooks
     void  Uninstall();               // removes hooks and resets multiplier
-    void  SetMultiplier(float mult); // <= 1.0 = off
+    void  SetMultiplier(float mult); // 0.25..2.0 (1.0 = normal)
     float GetMultiplier();
+    void  SetHoldSlowWalkEnabled(bool on);
+    void  SetHoldSlowWalkMult(float mult);
+    float GetMoveScale();            // movement-only scale (Shift slow-walk or <1.0 mult)
     bool  IsActive();
     bool  IsHookInstalled();
 

@@ -558,6 +558,22 @@ impl Default for ProxyPluginConfig {
     }
 }
 
+pub fn is_safe_zone_map(map_name: &str) -> bool {
+    let trimmed = map_name.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let norm = trimmed.to_ascii_lowercase().replace(['_', '.'], " ");
+    norm.contains("nexus")
+        || norm.contains("vault")
+        || norm.contains("guild hall")
+        || norm.contains("pet yard")
+        || norm.contains("cloth bazaar")
+        || norm.contains("daily quest")
+        || norm.contains("daily login")
+        || norm.contains("realm select")
+}
+
 // Stat IDs used by rewrite engine
 const STAT_SIZE: u8 = 2;
 const STAT_PET_INSTANCE_ID: u8 = 77;
@@ -1024,6 +1040,7 @@ pub enum ParsedEvent {
         damage: u16,
         effect: u8,
         duration: f32,
+        origin_type: u16,
     },
     /// Client reported taking a bullet hit.
     PlayerHit {
@@ -1032,6 +1049,7 @@ pub enum ParsedEvent {
     },
     /// Server redirect.
     Reconnect {
+        name: String,
         host: String,
         port: u16,
         game_id: i32,
@@ -1127,6 +1145,15 @@ fn upsert_str_stat(stats: &mut Vec<(u8, i32, String, i32)>, stat_id: u8, value: 
 // ═══════════════════════════════════════════════════════════════════════════
 
 static LAST_MANUAL_SWAP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static PROXY_CFG_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+pub static PKT_FEED_SHOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static PKT_FEED_AOE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static DLL_INJECT_SKIP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static PACKET_LOGGER_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn bump_proxy_cfg_rev() {
+    PROXY_CFG_REV.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
 
 fn now_epoch_ms() -> u64 {
     std::time::SystemTime::now()
@@ -1188,6 +1215,9 @@ pub struct ProxySession {
     my_pet_object_id: Option<i32>,
     third_quickslot_locked: bool,
     pending_quickslot2_swap_at: Option<Instant>,
+    pending_quickslot_item: [i32; 3],
+    pending_quickslot_adds: [i32; 3],
+    pending_quickslot_at: Option<Instant>,
     pending_loot_dest: HashMap<i32, Instant>,
     backpack_rejected: bool,
     pending_backpack_swap_at: Option<Instant>,
@@ -1246,6 +1276,9 @@ impl ProxySession {
             my_pet_object_id: None,
             third_quickslot_locked: false,
             pending_quickslot2_swap_at: None,
+            pending_quickslot_item: [0; 3],
+            pending_quickslot_adds: [0; 3],
+            pending_quickslot_at: None,
             pending_loot_dest: HashMap::new(),
             backpack_rejected: false,
             pending_backpack_swap_at: None,
@@ -1402,7 +1435,9 @@ impl ProxySession {
                 return true;
             }
             if self.plugin_config.strip_exp_popups
-                && (body.windows(13).any(|w| w == b"s.plus_symbol") || body.windows(3).any(|w| w == b"exp"))
+                && (body.windows(13).any(|w| w == b"s.plus_symbol")
+                    || body.windows(5).any(|w| w == b"\"exp\"" || w == b"{exp.")
+                    || body.windows(4).any(|w| w == b" exp" || w == b"+exp" || w == b"exp\"" || w == b".exp"))
             {
                 return true;
             }
@@ -1544,7 +1579,7 @@ impl ProxySession {
             || self.plugin_config.anti_lag_enabled
             || self.pending_antilag_refresh
             || self.plugin_config.big_portals
-            || (self.plugin_config.auto_loot_enabled && self.plugin_config.big_loot_bags);
+            || self.plugin_config.big_loot_bags;
         if !needs_stat_rewrite {
             return None;
         }
@@ -1699,17 +1734,20 @@ impl ProxySession {
                 }
                 if ent.is_player {
                     let is_guildmate = !self.player.guild.is_empty() && ent.guild == self.player.guild;
+                    let hidden_by_stars = cfg.min_stars_to_show > 0 && ent.stars < cfg.min_stars_to_show;
                     let sz = if cfg.anti_lag_enabled {
                         if is_guildmate {
-                            if !cfg.show_guild_players && cfg.hide_other_players {
+                            if !cfg.show_guild_players && (cfg.hide_other_players || hidden_by_stars) {
                                 0
                             } else if cfg.ally_player_size != 100 {
                                 cfg.ally_player_size
                             } else {
                                 ent.base_size
                             }
-                        } else if cfg.hide_other_players {
+                        } else if cfg.hide_other_players || hidden_by_stars {
                             0
+                        } else if cfg.ally_player_size != 100 {
+                            cfg.ally_player_size
                         } else {
                             ent.base_size
                         }
@@ -1720,7 +1758,15 @@ impl ProxySession {
                     total_count += 1;
                     modified = true;
                 } else if ent.is_pet {
-                    let sz = if cfg.anti_lag_enabled && cfg.pet_visibility > 0 { 0 } else { ent.base_size };
+                    let sz = if cfg.anti_lag_enabled {
+                        match cfg.pet_visibility {
+                            2 => 0,
+                            1 if self.my_pet_object_id != Some(ent.object_id) => 0,
+                            _ => ent.base_size,
+                        }
+                    } else {
+                        ent.base_size
+                    };
                     write_size_entry(&mut sw, ent.object_id, ent.x, ent.y, sz);
                     total_count += 1;
                     modified = true;
@@ -1844,6 +1890,8 @@ impl ProxySession {
                             }
                         } else if self.plugin_config.hide_other_players || hidden_by_stars {
                             modified |= upsert_int_stat(&mut stats, STAT_SIZE, 0);
+                        } else if self.plugin_config.ally_player_size != 100 {
+                            modified |= upsert_int_stat(&mut stats, STAT_SIZE, self.plugin_config.ally_player_size);
                         } else if self.pending_antilag_refresh {
                             modified |= upsert_int_stat(&mut stats, STAT_SIZE, base_sz);
                         }
@@ -2117,6 +2165,19 @@ impl ProxySession {
                 }
                 for (sid, ival, sval, sc) in &stats {
                     self.player.apply_stat(*sid, *ival, sval, *sc);
+                    if *sid >= STAT_INV0 + 4 && *sid <= STAT_INV0 + 11 {
+                        let slot = 4 + (*sid - STAT_INV0 - 4) as i32;
+                        self.pending_loot_dest.remove(&slot);
+                    } else if *sid >= STAT_BACKPACK0 && *sid <= STAT_BACKPACK0 + 15 {
+                        let slot = 12 + (*sid - STAT_BACKPACK0) as i32;
+                        self.pending_loot_dest.remove(&slot);
+                    } else if *sid >= STAT_QUICKSLOT0 && *sid <= STAT_QUICKSLOT0 + 2 {
+                        let qidx = (*sid - STAT_QUICKSLOT0) as usize;
+                        let qslot = 1_000_000 + qidx as i32;
+                        self.pending_loot_dest.remove(&qslot);
+                        self.pending_quickslot_adds[qidx] = 0;
+                        self.pending_quickslot_item[qidx] = 0;
+                    }
                     if self.loot_gate.in_flight.is_some()
                         && ((*sid >= STAT_INV0 && *sid <= STAT_INV0 + 11)
                             || (*sid >= STAT_BACKPACK0 && *sid <= STAT_BACKPACK0 + 15)
@@ -2126,41 +2187,43 @@ impl ProxySession {
                     }
                 }
                 found_self = true;
-                let extra_stats: Vec<String> = stats.iter()
-                    .filter(|(sid, _, _, _)| {
-                        !matches!(*sid,
-                            STAT_MAX_HP | STAT_HP | STAT_MAX_MP | STAT_MP | STAT_LEVEL
-                            | STAT_ATTACK | STAT_DEFENSE | STAT_SPEED | STAT_VITALITY
-                            | STAT_WISDOM | STAT_DEXTERITY | STAT_STARS | STAT_NAME
-                            | STAT_CURRENT_FAME | STAT_MAX_HP_BOOST | STAT_MAX_MP_BOOST
-                            | STAT_ATTACK_BOOST | STAT_DEFENSE_BOOST | STAT_SPEED_BOOST
-                            | STAT_VITALITY_BOOST | STAT_WISDOM_BOOST | STAT_DEXTERITY_BOOST
-                            | STAT_GUILD_NAME | STAT_HAS_BACKPACK | STAT_SKIN | STAT_TEXTURE
-                            | STAT_SIZE | STAT_PET_INSTANCE_ID | STAT_GLOWING | STAT_SUPPORTER
-                            | STAT_EFFECTS | STAT_EFFECTS2 | STAT_BACKPACK_TIER
-                        )
-                        && !(*sid >= STAT_INV0 && *sid <= STAT_INV0 + 11)
-                        && !(*sid >= STAT_BACKPACK0 && *sid <= STAT_BACKPACK0 + 15)
-                        && !(*sid >= STAT_QUICKSLOT0 && *sid <= STAT_QUICKSLOT0 + 2)
-                    })
-                    .map(|(sid, ival, sval, _)| {
-                        if sval.is_empty() { format!("{sid}={ival}") } else { format!("{sid}=\"{sval}\"") }
-                    })
-                    .collect();
-                if !extra_stats.is_empty() {
-                    crate::dlog!("[parser] self UPDATE extra stats (skin={}): {}", self.player.skin, extra_stats.join(", "));
+                if self.plugin_config.packet_logger_enabled {
+                    let extra_stats: Vec<String> = stats.iter()
+                        .filter(|(sid, _, _, _)| {
+                            !matches!(*sid,
+                                STAT_MAX_HP | STAT_HP | STAT_MAX_MP | STAT_MP | STAT_LEVEL
+                                | STAT_ATTACK | STAT_DEFENSE | STAT_SPEED | STAT_VITALITY
+                                | STAT_WISDOM | STAT_DEXTERITY | STAT_STARS | STAT_NAME
+                                | STAT_CURRENT_FAME | STAT_MAX_HP_BOOST | STAT_MAX_MP_BOOST
+                                | STAT_ATTACK_BOOST | STAT_DEFENSE_BOOST | STAT_SPEED_BOOST
+                                | STAT_VITALITY_BOOST | STAT_WISDOM_BOOST | STAT_DEXTERITY_BOOST
+                                | STAT_GUILD_NAME | STAT_HAS_BACKPACK | STAT_SKIN | STAT_TEXTURE
+                                | STAT_SIZE | STAT_PET_INSTANCE_ID | STAT_GLOWING | STAT_SUPPORTER
+                                | STAT_EFFECTS | STAT_EFFECTS2 | STAT_BACKPACK_TIER
+                            )
+                            && !(*sid >= STAT_INV0 && *sid <= STAT_INV0 + 11)
+                            && !(*sid >= STAT_BACKPACK0 && *sid <= STAT_BACKPACK0 + 15)
+                            && !(*sid >= STAT_QUICKSLOT0 && *sid <= STAT_QUICKSLOT0 + 2)
+                        })
+                        .map(|(sid, ival, sval, _)| {
+                            if sval.is_empty() { format!("{sid}={ival}") } else { format!("{sid}=\"{sval}\"") }
+                        })
+                        .collect();
+                    if !extra_stats.is_empty() {
+                        crate::dlog!("[parser] self UPDATE extra stats (skin={}): {}", self.player.skin, extra_stats.join(", "));
+                    }
+                    crate::dlog!(
+                        "[parser] self UPDATE stats: hp={}/{} (+{}) mp={}/{} (+{}) atk={} (+{}) def={} (+{}) spd={} (+{}) dex={} (+{}) vit={} (+{}) wis={} (+{})",
+                        self.player.hp, self.player.max_hp, self.player.max_hp_boost,
+                        self.player.mp, self.player.max_mp, self.player.max_mp_boost,
+                        self.player.atk, self.player.atk_boost,
+                        self.player.def, self.player.def_boost,
+                        self.player.spd, self.player.spd_boost,
+                        self.player.dex, self.player.dex_boost,
+                        self.player.vit, self.player.vit_boost,
+                        self.player.wis, self.player.wis_boost,
+                    );
                 }
-                crate::dlog!(
-                    "[parser] self UPDATE stats: hp={}/{} (+{}) mp={}/{} (+{}) atk={} (+{}) def={} (+{}) spd={} (+{}) dex={} (+{}) vit={} (+{}) wis={} (+{})",
-                    self.player.hp, self.player.max_hp, self.player.max_hp_boost,
-                    self.player.mp, self.player.max_mp, self.player.max_mp_boost,
-                    self.player.atk, self.player.atk_boost,
-                    self.player.def, self.player.def_boost,
-                    self.player.spd, self.player.spd_boost,
-                    self.player.dex, self.player.dex_boost,
-                    self.player.vit, self.player.vit_boost,
-                    self.player.wis, self.player.wis_boost,
-                );
             } else {
                 let mut ent = TrackedEntity {
                     object_id: obj_id,
@@ -2320,6 +2383,19 @@ impl ProxySession {
                 self.player.y = y;
                 for (sid, ival, sval, sc) in &stats {
                     self.player.apply_stat(*sid, *ival, sval, *sc);
+                    if *sid >= STAT_INV0 + 4 && *sid <= STAT_INV0 + 11 {
+                        let slot = 4 + (*sid - STAT_INV0 - 4) as i32;
+                        self.pending_loot_dest.remove(&slot);
+                    } else if *sid >= STAT_BACKPACK0 && *sid <= STAT_BACKPACK0 + 15 {
+                        let slot = 12 + (*sid - STAT_BACKPACK0) as i32;
+                        self.pending_loot_dest.remove(&slot);
+                    } else if *sid >= STAT_QUICKSLOT0 && *sid <= STAT_QUICKSLOT0 + 2 {
+                        let qidx = (*sid - STAT_QUICKSLOT0) as usize;
+                        let qslot = 1_000_000 + qidx as i32;
+                        self.pending_loot_dest.remove(&qslot);
+                        self.pending_quickslot_adds[qidx] = 0;
+                        self.pending_quickslot_item[qidx] = 0;
+                    }
                     if self.loot_gate.in_flight.is_some()
                         && ((*sid >= STAT_INV0 && *sid <= STAT_INV0 + 11)
                             || (*sid >= STAT_BACKPACK0 && *sid <= STAT_BACKPACK0 + 15)
@@ -2329,41 +2405,43 @@ impl ProxySession {
                     }
                 }
                 found_self = true;
-                let extra_stats: Vec<String> = stats.iter()
-                    .filter(|(sid, _, _, _)| {
-                        !matches!(*sid,
-                            STAT_MAX_HP | STAT_HP | STAT_MAX_MP | STAT_MP | STAT_LEVEL
-                            | STAT_ATTACK | STAT_DEFENSE | STAT_SPEED | STAT_VITALITY
-                            | STAT_WISDOM | STAT_DEXTERITY | STAT_STARS | STAT_NAME
-                            | STAT_CURRENT_FAME | STAT_MAX_HP_BOOST | STAT_MAX_MP_BOOST
-                            | STAT_ATTACK_BOOST | STAT_DEFENSE_BOOST | STAT_SPEED_BOOST
-                            | STAT_VITALITY_BOOST | STAT_WISDOM_BOOST | STAT_DEXTERITY_BOOST
-                            | STAT_GUILD_NAME | STAT_HAS_BACKPACK | STAT_SKIN | STAT_TEXTURE
-                            | STAT_SIZE | STAT_PET_INSTANCE_ID | STAT_GLOWING | STAT_SUPPORTER
-                            | STAT_EFFECTS | STAT_EFFECTS2 | STAT_BACKPACK_TIER
-                        )
-                        && !(*sid >= STAT_INV0 && *sid <= STAT_INV0 + 11)
-                        && !(*sid >= STAT_BACKPACK0 && *sid <= STAT_BACKPACK0 + 15)
-                        && !(*sid >= STAT_QUICKSLOT0 && *sid <= STAT_QUICKSLOT0 + 2)
-                    })
-                    .map(|(sid, ival, sval, _)| {
-                        if sval.is_empty() { format!("{sid}={ival}") } else { format!("{sid}=\"{sval}\"") }
-                    })
-                    .collect();
-                if !extra_stats.is_empty() {
-                    crate::dlog!("[parser] self UPDATE extra stats (skin={}): {}", self.player.skin, extra_stats.join(", "));
+                if self.plugin_config.packet_logger_enabled {
+                    let extra_stats: Vec<String> = stats.iter()
+                        .filter(|(sid, _, _, _)| {
+                            !matches!(*sid,
+                                STAT_MAX_HP | STAT_HP | STAT_MAX_MP | STAT_MP | STAT_LEVEL
+                                | STAT_ATTACK | STAT_DEFENSE | STAT_SPEED | STAT_VITALITY
+                                | STAT_WISDOM | STAT_DEXTERITY | STAT_STARS | STAT_NAME
+                                | STAT_CURRENT_FAME | STAT_MAX_HP_BOOST | STAT_MAX_MP_BOOST
+                                | STAT_ATTACK_BOOST | STAT_DEFENSE_BOOST | STAT_SPEED_BOOST
+                                | STAT_VITALITY_BOOST | STAT_WISDOM_BOOST | STAT_DEXTERITY_BOOST
+                                | STAT_GUILD_NAME | STAT_HAS_BACKPACK | STAT_SKIN | STAT_TEXTURE
+                                | STAT_SIZE | STAT_PET_INSTANCE_ID | STAT_GLOWING | STAT_SUPPORTER
+                                | STAT_EFFECTS | STAT_EFFECTS2 | STAT_BACKPACK_TIER
+                            )
+                            && !(*sid >= STAT_INV0 && *sid <= STAT_INV0 + 11)
+                            && !(*sid >= STAT_BACKPACK0 && *sid <= STAT_BACKPACK0 + 15)
+                            && !(*sid >= STAT_QUICKSLOT0 && *sid <= STAT_QUICKSLOT0 + 2)
+                        })
+                        .map(|(sid, ival, sval, _)| {
+                            if sval.is_empty() { format!("{sid}={ival}") } else { format!("{sid}=\"{sval}\"") }
+                        })
+                        .collect();
+                    if !extra_stats.is_empty() {
+                        crate::dlog!("[parser] self UPDATE extra stats (skin={}): {}", self.player.skin, extra_stats.join(", "));
+                    }
+                    crate::dlog!(
+                        "[parser] self UPDATE stats: hp={}/{} (+{}) mp={}/{} (+{}) atk={} (+{}) def={} (+{}) spd={} (+{}) dex={} (+{}) vit={} (+{}) wis={} (+{})",
+                        self.player.hp, self.player.max_hp, self.player.max_hp_boost,
+                        self.player.mp, self.player.max_mp, self.player.max_mp_boost,
+                        self.player.atk, self.player.atk_boost,
+                        self.player.def, self.player.def_boost,
+                        self.player.spd, self.player.spd_boost,
+                        self.player.dex, self.player.dex_boost,
+                        self.player.vit, self.player.vit_boost,
+                        self.player.wis, self.player.wis_boost,
+                    );
                 }
-                crate::dlog!(
-                    "[parser] self UPDATE stats: hp={}/{} (+{}) mp={}/{} (+{}) atk={} (+{}) def={} (+{}) spd={} (+{}) dex={} (+{}) vit={} (+{}) wis={} (+{})",
-                    self.player.hp, self.player.max_hp, self.player.max_hp_boost,
-                    self.player.mp, self.player.max_mp, self.player.max_mp_boost,
-                    self.player.atk, self.player.atk_boost,
-                    self.player.def, self.player.def_boost,
-                    self.player.spd, self.player.spd_boost,
-                    self.player.dex, self.player.dex_boost,
-                    self.player.vit, self.player.vit_boost,
-                    self.player.wis, self.player.wis_boost,
-                );
             } else if let Some(ent) = self.entities.get_mut(&obj_id) {
                 ent.x = x;
                 ent.y = y;
@@ -2442,10 +2520,6 @@ impl ProxySession {
         let quiet_just_cleared = self.was_quiet && !is_quiet;
         self.was_quiet = is_quiet;
 
-        if self.plugin_config.auto_eat_thirsty_safe {
-            return;
-        }
-
         let quiet_mp_trigger = quiet_just_cleared
             && self.plugin_config.auto_ability_enabled
             && self.plugin_config.auto_ability_auto_drink_mp_after_quiet;
@@ -2484,8 +2558,8 @@ impl ProxySession {
         );
         let mp_pct = (self.player.mp * 100) / self.player.max_mp;
 
-        let is_sick = (self.player.effects & 0x0000_0008) != 0;
-        let is_paused = (self.player.effects & 0x0000_0040) != 0;
+        let is_sick = (self.player.effects & 0x0000_0010) != 0;
+        let is_paused = (self.player.effects & 0x0010_0000) != 0;
         if is_paused {
             return;
         }
@@ -2501,6 +2575,8 @@ impl ProxySession {
                 && mp_pct <= self.plugin_config.auto_eat_mp_pct)
                 || (quiet_mp_trigger && mp_pct < self.plugin_config.auto_ability_mp_pct.max(25)));
 
+        // Thirsty Safe permits quickslot usage while blocking inventory/backpack drinking.
+        let allow_inv = self.plugin_config.auto_eat_from_inventory && !self.plugin_config.auto_eat_thirsty_safe;
         let find_slot = |want_hp: bool| -> Option<(i32, i32)> {
             let matches = |id: i32| if want_hp { is_hp_consumable(id) } else { is_mp_consumable(id) };
             if self.plugin_config.auto_eat_from_quickslots {
@@ -2511,7 +2587,7 @@ impl ProxySession {
                     }
                 }
             }
-            if self.plugin_config.auto_eat_from_inventory {
+            if allow_inv {
                 for (idx, &item_id) in self.player.inventory.iter().enumerate() {
                     let s = 4 + idx as i32;
                     if item_id > 0 && matches(item_id) && !self.loot_gate.locked_slots.contains(&s) {
@@ -2532,13 +2608,8 @@ impl ProxySession {
             None
         };
 
-        let chosen = if need_hp {
-            find_slot(true)
-        } else if need_mp {
-            find_slot(false)
-        } else {
-            None
-        };
+        let chosen = if need_hp { find_slot(true) } else { None }
+            .or_else(|| if need_mp { find_slot(false) } else { None });
 
         if let Some((slot, item_id)) = chosen {
             self.last_eat_at = Some(now);
@@ -2620,9 +2691,14 @@ impl ProxySession {
             }
         }
         let pred_dmg = PREDICTED_INCOMING_DMG.load(std::sync::atomic::Ordering::Relaxed).max(0);
-        let danger_reserve = if pred_dmg > 0 { 15 } else { 0 };
+        let base_mp_pct = self.plugin_config.auto_ability_mp_pct.clamp(0, 100);
+        let min_mp_pct = if pred_dmg > 0 {
+            (base_mp_pct + 15).min(95).max(base_mp_pct)
+        } else {
+            base_mp_pct
+        };
         let mp_left_pct = (self.player.mp * 100) / self.player.max_mp;
-        if mp_left_pct < (self.plugin_config.auto_ability_mp_pct + danger_reserve).min(95) {
+        if mp_left_pct < min_mp_pct {
             return;
         }
         if let Some(&min_mp) = self.ability_learned_min_mp.get(&item_id) {
@@ -2630,14 +2706,10 @@ impl ProxySession {
                 return;
             }
         }
-        let mp_pct = (self.player.mp * 100) / self.player.max_mp;
-        if mp_pct < self.plugin_config.auto_ability_mp_pct {
-            return;
-        }
 
-        // Resolve class preset: 0=Auto, 1=Healer, 2=Self-Buff, 3=Targeted DPS
+        // Resolve class preset: 0=Auto, 1=Healer, 2=Self-Buff, 3=Targeted DPS, 4=Wizard (Spell-Bomb), 5=Mystic (Orb)
         let preset = match self.plugin_config.auto_ability_class_preset {
-            1..=3 => self.plugin_config.auto_ability_class_preset,
+            1..=5 => self.plugin_config.auto_ability_class_preset,
             _ => match self.player.object_type {
                 784 | 799 | 801 => 1, // Priest (784), Paladin (799), Necromancer (801)
                 768 | 796 | 797 | 806 | 818 => 2, // Rogue (768), Bard (796), Warrior (797), Ninja (806), Kensei (818)
@@ -2732,8 +2804,8 @@ impl ProxySession {
             return;
         }
 
-        // Mystic (803) orb self-target override
-        if self.player.object_type == 803 && self.plugin_config.auto_ability_mystic_orb_target_self {
+        // Mystic (803) / Orb preset self-target override
+        if (self.player.object_type == 803 || preset == 5) && self.plugin_config.auto_ability_mystic_orb_target_self {
             if self.plugin_config.auto_ability_self_needs_target {
                 let has_target = self.entities.values().any(|ent| {
                     !ent.is_player && ent.hp > 0 && ent.max_hp > 0 && !is_bag_type(ent.object_type)
@@ -2815,8 +2887,8 @@ impl ProxySession {
             }
         };
 
-        // Wizard (782) Penetrating Blast / spell-bomb half-tile alignment offset
-        if self.player.object_type == 782 && self.plugin_config.auto_ability_offset_penetrating_blast {
+        // Wizard (782) / Spell-Bomb preset Penetrating Blast half-tile alignment offset
+        if (self.player.object_type == 782 || preset == 4) && self.plugin_config.auto_ability_offset_penetrating_blast {
             tx += 0.35;
             ty += 0.35;
         }
@@ -2843,18 +2915,16 @@ impl ProxySession {
             return;
         }
         let now = Instant::now();
-        let rtt_ms = crate::proxy::last_rtt_ms_opt().unwrap_or(crate::intelligence::LOOT_RTT_FALLBACK_MS as u32) as u64;
-        let min_loot_ms = crate::intelligence::LootTransactionGate::effective_spacing_ms(rtt_ms, self.loot_sampler.next_f32()) as u128;
-        if let Some(last) = self.last_loot_swap_at {
-            if now.duration_since(last).as_millis() < min_loot_ms {
-                return;
-            }
+        if self.pending_quickslot_at.is_some_and(|t| now.duration_since(t).as_millis() >= 900) {
+            self.pending_quickslot_adds = [0; 3];
+            self.pending_quickslot_item = [0; 3];
+            self.pending_quickslot_at = None;
         }
+        self.pending_loot_dest.retain(|_, t| now.duration_since(*t).as_millis() < 1000);
         let last_manual = LAST_MANUAL_SWAP_MS.load(std::sync::atomic::Ordering::Relaxed);
-        if last_manual > 0 && now_epoch_ms().saturating_sub(last_manual) < 600 {
+        if last_manual > 0 && now_epoch_ms().saturating_sub(last_manual) < 400 {
             return;
         }
-        self.pending_loot_dest.retain(|_, t| now.duration_since(*t).as_millis() < 2500);
         if self.player.x <= 0.0 || self.player.y <= 0.0 {
             return;
         }
@@ -2889,14 +2959,21 @@ impl ProxySession {
             }
         }
 
+        let rtt_ms = crate::proxy::last_rtt_ms_opt().unwrap_or(crate::intelligence::LOOT_RTT_FALLBACK_MS as u32) as u64;
+        let min_loot_ms = crate::intelligence::LootTransactionGate::effective_spacing_ms(rtt_ms, self.loot_sampler.next_f32()) as u128;
+        let gate_ready = self
+            .last_loot_swap_at
+            .map(|last| now.duration_since(last).as_millis() >= min_loot_ms)
+            .unwrap_or(true);
+
         let px = self.player.x;
         let py = self.player.y;
         let public_delay = self.plugin_config.public_delay;
 
-        // Collect candidate bag & slot that also has a valid destination.
-        // Stay within 0.75 tiles (safely inside RotMG's 1.0-tile server pickup radius even with NEWTICK latency).
-        let mut chosen: Option<(u8, f32, i32, i32, i32, i32, i32)> = None;
-        let max_pickup_sq = 0.75_f32 * 0.75_f32;
+        // 1) Scan nearby bags FIRST so high-priority UTs/STs/stat pots/gear take precedence,
+        //    while HP/MP pots loot directly into quickslots (<6) and overflow into inv/bp.
+        let mut bag_picks: Vec<(u8, f32, i32, i32, i32)> = Vec::new();
+        let max_pickup_sq = 0.85_f32 * 0.85_f32;
         let walk_enabled = self.plugin_config.walk_to_bag_loot && !self.in_safe_zone;
         let mut best_walk_score: Option<(u8, f32)> = None;
         let max_walk_sq = self.plugin_config.walk_to_bag_max_dist.clamp(2.0, 40.0).powi(2);
@@ -2906,7 +2983,7 @@ impl ProxySession {
                 continue;
             }
             let bag_age_ms = now.duration_since(ent.spawned_at).as_millis();
-            if bag_age_ms < 150 {
+            if bag_age_ms < 80 {
                 continue;
             }
             if public_delay && is_public_bag_type(ent.object_type) && bag_age_ms < 2000 {
@@ -2927,103 +3004,208 @@ impl ProxySession {
                 if !should_loot_item(item_id, &self.plugin_config, Some(&self.player)) {
                     continue;
                 }
-                if let Some((dest_slot, dest_item)) = self.find_loot_dest(item_id) {
+                if self.find_loot_dest_with_batch(item_id, true).is_some() {
                     let prio = loot_item_priority(item_id, &self.plugin_config);
                     if prio > bag_best_prio {
                         bag_best_prio = prio;
                     }
-                    if dist_sq <= max_pickup_sq {
-                        let better = match chosen {
-                            None => true,
-                            Some((cp, cd, ..)) => prio > cp || (prio == cp && dist_sq < cd),
-                        };
-                        if better {
-                            chosen = Some((prio, dist_sq, ent.object_id, slot as i32, item_id, dest_slot, dest_item));
-                        }
+                    if gate_ready && dist_sq <= max_pickup_sq {
+                        bag_picks.push((prio, dist_sq, ent.object_id, slot as i32, item_id));
                     }
                 }
             }
-            if walk_enabled && bag_best_prio > 0 && dist_sq > 0.65_f32 * 0.65_f32 && dist_sq < max_walk_sq {
-                let better_walk = match best_walk_score {
-                    None => true,
-                    Some((wp, wd)) => bag_best_prio > wp || (bag_best_prio == wp && dist_sq < wd),
-                };
-                if better_walk {
-                    best_walk_score = Some((bag_best_prio, dist_sq));
-                    walk_target = Some((ent.x, ent.y));
+            // Keep WalkToBag / LootGoal latched even inside 0.65 tiles while items remain unlooted
+            // so UDodge's enemy-standoff/orbit never pulls the player off the bag mid-pickup.
+            if walk_enabled && bag_best_prio > 0 && dist_sq < max_walk_sq {
+                // Skip bags swarming with nearby enemies when health is below 70%.
+                let dangerous_bag = self.player.max_hp > 0
+                    && (self.player.hp * 100 / self.player.max_hp) < 70
+                    && self.entities.values().any(|other| {
+                        !other.is_player
+                            && !other.is_pet
+                            && !other.is_portal
+                            && !is_bag_type(other.object_type)
+                            && other.max_hp > 0
+                            && (other.x - ent.x).powi(2) + (other.y - ent.y).powi(2) <= 12.25
+                    });
+                if !dangerous_bag {
+                    let better_walk = match best_walk_score {
+                        None => true,
+                        Some((wp, wd)) => bag_best_prio > wp || (bag_best_prio == wp && dist_sq < wd),
+                    };
+                    if better_walk {
+                        best_walk_score = Some((bag_best_prio, dist_sq));
+                        walk_target = Some((ent.x, ent.y));
+                    }
                 }
             }
         }
-        if walk_enabled {
-            events.push(ParsedEvent::WalkToBag(walk_target));
-        } else {
-            events.push(ParsedEvent::WalkToBag(None));
+        events.push(ParsedEvent::WalkToBag(if walk_enabled { walk_target } else { None }));
+
+        bag_picks.sort_by(|a, b| {
+            b.0.cmp(&a.0).then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        });
+
+        let mut used_inv_slots = [false; 8];
+        let mut bag_ops = 0usize;
+        let mut first_bag_id = 0i32;
+        if let Some(&(_, _, fbid, _, _)) = bag_picks.first() {
+            first_bag_id = fbid;
         }
-
-        let Some((_, _, bag_id, bag_slot, bag_item, dest_slot, dest_item)) = chosen else {
-            // If no nearby bag item, check if inventory consumables can stack into quickslots
-            // whenever a matching quickslot is below max stack (or an empty unlocked slot exists).
-            if self.plugin_config.stack_consumables {
-                for i in 0..8 {
-                    let slot = 4 + i as i32;
-                    let id = self.player.inventory[i];
-                    if id <= 0 {
-                        continue;
-                    }
-                    if is_hp_consumable(id) || is_mp_consumable(id) {
-                        if let Some((qslot, qitem)) = self.find_quickslot_dest(id) {
-                            if self.try_emit_gated_loot_swap(events, LootSwapRequest {
-                                x: px,
-                                y: py,
-                                bag_id: self.player.object_id,
-                                bag_slot: slot,
-                                bag_item: id,
-                                dest_slot: qslot,
-                                dest_item: qitem,
-                                tick_id: self.last_tick_id,
-                            }) {
-                                if qslot == 1_000_002 && qitem <= 0 {
-                                    self.pending_quickslot2_swap_at = Some(now);
-                                }
-                                self.pending_loot_dest.insert(qslot, now);
-                                self.last_loot_swap_at = Some(now);
-                                crate::dlog!("[auto-loot] quickslot stack inv slot={} item={} -> slot={}", slot, id, qslot);
-                                return;
-                            }
-                        }
-                    }
-                }
-                // Note: only auto-stack from main inventory (slots 4..11); backpack->quickslot
-                // swaps are rejected by the server in-combat (INVRESULT=1 / FAILURE=0).
+        for (_, _, bag_id, bag_slot, bag_item) in bag_picks {
+            if bag_ops >= 4 {
+                break;
             }
-            return;
-        };
-
-        if self.try_emit_gated_loot_swap(events, LootSwapRequest {
-            x: px,
-            y: py,
-            bag_id,
-            bag_slot,
-            bag_item,
-            dest_slot,
-            dest_item,
-            tick_id: self.last_tick_id,
-        }) {
+            let is_cons = is_hp_consumable(bag_item) || is_mp_consumable(bag_item);
+            if bag_ops > 0 && !is_cons {
+                break;
+            }
+            let Some((dest_slot, dest_item)) = self.find_loot_dest_with_batch(bag_item, bag_ops > 0) else {
+                continue;
+            };
+            if dest_slot >= 4 && dest_slot < 12 && used_inv_slots[(dest_slot - 4) as usize] {
+                continue;
+            }
+            if dest_slot >= 1_000_000 {
+                let qidx = (dest_slot - 1_000_000) as usize;
+                if qidx == 2 && self.player.quick_slots[2].0 <= 0 && self.pending_quickslot2_swap_at.is_some() {
+                    continue;
+                }
+            }
+            let ok = if bag_ops == 0 {
+                self.try_emit_gated_loot_swap(events, LootSwapRequest {
+                    x: px,
+                    y: py,
+                    bag_id,
+                    bag_slot,
+                    bag_item,
+                    dest_slot,
+                    dest_item,
+                    tick_id: self.last_tick_id,
+                })
+            } else if is_cons && bag_id == first_bag_id {
+                events.push(ParsedEvent::LootSwap(LootSwapRequest {
+                    x: px,
+                    y: py,
+                    bag_id,
+                    bag_slot,
+                    bag_item,
+                    dest_slot,
+                    dest_item,
+                    tick_id: self.last_tick_id,
+                }));
+                true
+            } else {
+                false
+            };
+            if !ok {
+                continue;
+            }
+            bag_ops += 1;
             self.swapped_bag_slots.insert((bag_id, bag_slot), bag_item);
-            self.pending_loot_dest.insert(dest_slot, now);
-            if dest_slot >= 12 && dest_slot < 20 {
-                self.pending_backpack_swap_at = Some(now);
-            } else if dest_slot >= 20 && dest_slot < 28 {
-                self.pending_ext_backpack_swap_at = Some(now);
+            if dest_slot >= 4 && dest_slot < 12 {
+                used_inv_slots[(dest_slot - 4) as usize] = true;
+            }
+            if dest_slot >= 1_000_000 {
+                let qidx = (dest_slot - 1_000_000) as usize;
+                if dest_slot == 1_000_002 && dest_item <= 0 {
+                    self.pending_quickslot2_swap_at = Some(now);
+                }
+                if qidx < 3 {
+                    if self.player.quick_slots[qidx].0 <= 0 {
+                        self.pending_quickslot_item[qidx] = bag_item;
+                    }
+                    self.pending_quickslot_adds[qidx] += 1;
+                    self.pending_quickslot_at = Some(now);
+                }
+            } else {
+                self.pending_loot_dest.insert(dest_slot, now);
+                if dest_slot >= 12 && dest_slot < 20 {
+                    self.pending_backpack_swap_at = Some(now);
+                } else if dest_slot >= 20 && dest_slot < 28 {
+                    self.pending_ext_backpack_swap_at = Some(now);
+                }
             }
             self.last_loot_swap_at = Some(now);
-            crate::dlog!("[auto-loot] INVSWAP bag={} slot={} item={} -> player slot={}", bag_id, bag_slot, bag_item, dest_slot);
+            crate::dlog!("[auto-loot] INVSWAP bag={} slot={} item={} -> player slot={} (dest_item={})", bag_id, bag_slot, bag_item, dest_slot, dest_item);
+            if !is_cons {
+                break;
+            }
+        }
+
+        // 2) Fast independent consumable auto-stacking: batch main-inventory consumables (slots 4..11)
+        //    directly into matching quickslots (< 6 qty or unlocked empty slot). Runs rapidly every tick
+        //    whenever non-consumable bag loot wasn't just occupying the transaction gate.
+        if self.plugin_config.stack_consumables && bag_ops == 0 {
+            let mut stacks_emitted = 0usize;
+            for i in 0..8 {
+                if stacks_emitted >= 4 {
+                    break;
+                }
+                if used_inv_slots[i] {
+                    continue;
+                }
+                let slot = 4 + i as i32;
+                let id = self.player.inventory[i];
+                if id <= 0 || !(is_hp_consumable(id) || is_mp_consumable(id)) {
+                    continue;
+                }
+                if self.loot_gate.locked_slots.contains(&slot) || self.pending_loot_dest.contains_key(&slot) {
+                    continue;
+                }
+                if let Some((qslot, qitem)) = self.find_quickslot_dest_with_batch(id, stacks_emitted > 0) {
+                    let qidx = (qslot - 1_000_000) as usize;
+                    if qidx == 2 && self.player.quick_slots[2].0 <= 0 && self.pending_quickslot2_swap_at.is_some() {
+                        continue;
+                    }
+                    let ok = if stacks_emitted == 0 {
+                        self.try_emit_gated_loot_swap(events, LootSwapRequest {
+                            x: px,
+                            y: py,
+                            bag_id: self.player.object_id,
+                            bag_slot: slot,
+                            bag_item: id,
+                            dest_slot: qslot,
+                            dest_item: qitem,
+                            tick_id: self.last_tick_id,
+                        })
+                    } else {
+                        events.push(ParsedEvent::LootSwap(LootSwapRequest {
+                            x: px,
+                            y: py,
+                            bag_id: self.player.object_id,
+                            bag_slot: slot,
+                            bag_item: id,
+                            dest_slot: qslot,
+                            dest_item: qitem,
+                            tick_id: self.last_tick_id,
+                        }));
+                        true
+                    };
+                    if ok {
+                        used_inv_slots[i] = true;
+                        stacks_emitted += 1;
+                        if qslot == 1_000_002 && qitem <= 0 {
+                            self.pending_quickslot2_swap_at = Some(now);
+                        }
+                        if qidx < 3 {
+                            if self.player.quick_slots[qidx].0 <= 0 {
+                                self.pending_quickslot_item[qidx] = id;
+                            }
+                            self.pending_quickslot_adds[qidx] += 1;
+                            self.pending_quickslot_at = Some(now);
+                        }
+                        self.last_loot_swap_at = Some(now);
+                        crate::dlog!("[auto-loot] quickslot fast-stack inv slot={} item={} -> qslot={} (dest_item={})", slot, id, qslot, qitem);
+                    }
+                }
+            }
         }
     }
 
-    fn find_loot_dest(&self, bag_item: i32) -> Option<(i32, i32)> {
+    fn find_loot_dest_with_batch(&self, bag_item: i32, in_batch: bool) -> Option<(i32, i32)> {
         if self.plugin_config.stack_consumables && (is_hp_consumable(bag_item) || is_mp_consumable(bag_item)) {
-            if let Some(d) = self.find_quickslot_dest(bag_item) {
+            if let Some(d) = self.find_quickslot_dest_with_batch(bag_item, in_batch) {
                 return Some(d);
             }
         }
@@ -3074,26 +3256,33 @@ impl ProxySession {
         None
     }
 
-    fn find_quickslot_dest(&self, item_id: i32) -> Option<(i32, i32)> {
-        // 1. If this item is already in a quickslot, ONLY stack onto that slot if qty < 6
-        // (RotMG rejects putting a duplicate item type into a second quickslot).
+    fn find_quickslot_dest_with_batch(&self, item_id: i32, in_batch: bool) -> Option<(i32, i32)> {
+        // 1. If this item is already in (or queued for) a quickslot, ONLY stack onto that slot
+        // if server qty + pending adds < 6 (RotMG rejects putting a duplicate item type into a 2nd slot).
         for (idx, &(qid, qty)) in self.player.quick_slots.iter().enumerate() {
-            if qid == item_id {
+            let eff_id = if qid > 0 { qid } else { self.pending_quickslot_item[idx] };
+            if eff_id == item_id {
                 let qslot = 1_000_000 + idx as i32;
-                return if qty < 6 && !self.pending_loot_dest.contains_key(&qslot) {
-                    Some((qslot, qid))
+                let eff_qty = qty + self.pending_quickslot_adds[idx];
+                let gated = !in_batch && self.loot_gate.locked_slots.contains(&qslot);
+                return if eff_qty < 6 && !gated {
+                    Some((qslot, eff_id))
                 } else {
                     None
                 };
             }
         }
-        // 2. Otherwise use an unlocked empty quickslot
+        // 2. Otherwise use an unlocked empty quickslot (not yet assigned to another pending item)
         for (idx, &(qid, _qty)) in self.player.quick_slots.iter().enumerate() {
             if idx == 2 && self.third_quickslot_locked {
                 continue;
             }
             let qslot = 1_000_000 + idx as i32;
-            if qid <= 0 && !self.pending_loot_dest.contains_key(&qslot) {
+            let gated = !in_batch && self.loot_gate.locked_slots.contains(&qslot);
+            if qid <= 0
+                && self.pending_quickslot_item[idx] <= 0
+                && !gated
+            {
                 return Some((qslot, -1));
             }
         }
@@ -3112,6 +3301,9 @@ impl ProxySession {
         self.projectiles.clear();
         self.swapped_bag_slots.clear();
         self.pending_loot_dest.clear();
+        self.pending_quickslot_item = [0; 3];
+        self.pending_quickslot_adds = [0; 3];
+        self.pending_quickslot_at = None;
         self.my_pet_object_id = None;
         self.last_ability_cast = None;
         self.last_ability_succeeded_at = None;
@@ -3121,12 +3313,10 @@ impl ProxySession {
         self.pending_backpack_swap_at = None;
         self.ext_backpack_rejected = false;
         self.pending_ext_backpack_swap_at = None;
-        self.in_safe_zone = matches!(
-            name.as_str(),
-            "Nexus" | "Vault" | "Pet Yard" | "Daily Quest Room" | "Daily Login Room" | "Cloth Bazaar"
-        ) || name.starts_with("Guild Hall");
+        let name_is_safe = is_safe_zone_map(&name);
+        self.in_safe_zone = name_is_safe || (!display_name.is_empty() && is_safe_zone_map(&display_name));
 
-        self.player.map_name = if display_name.is_empty() {
+        self.player.map_name = if display_name.is_empty() || name_is_safe {
             name.clone()
         } else {
             display_name.clone()
@@ -3188,7 +3378,8 @@ impl ProxySession {
         let damage = r.read_u16();
         let effect = r.read_byte();
         let duration = r.read_float();
-        events.push(ParsedEvent::Aoe { x, y, radius, damage, effect, duration });
+        let origin_type = if body.len() >= 21 { r.read_u16() } else { 0 };
+        events.push(ParsedEvent::Aoe { x, y, radius, damage, effect, duration, origin_type });
     }
 
     /// GOTO (18): objectId:i32, pos:Location, unknown:i32
@@ -3249,7 +3440,7 @@ impl ProxySession {
     /// RECONNECT (45): name, host, port, gameId, keyTime, key
     fn parse_reconnect(&mut self, body: &[u8], events: &mut Vec<ParsedEvent>) {
         let mut r = PacketReader::new(body);
-        let _name = r.read_string();
+        let name = r.read_string();
         let host = r.read_string();
         let port = r.read_u16();
         let game_id = r.read_i32();
@@ -3265,6 +3456,7 @@ impl ProxySession {
         });
 
         events.push(ParsedEvent::Reconnect {
+            name,
             host,
             port,
             game_id,
@@ -3469,7 +3661,7 @@ impl ClientPacketSession {
                 }
                 if trimmed.starts_with('/') {
                     let cmd = trimmed.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-                    if matches!(cmd.as_str(), "/con" | "/goto" | "/tp" | "/pq" | "/loc" | "/recon" | "/follow" | "/enter" | "/enterid") {
+                    if matches!(cmd.as_str(), "/con" | "/goto" | "/tp" | "/tp!" | "/pq" | "/loc" | "/recon" | "/follow" | "/orgbp" | "/enter" | "/enterid" | "/nexus" | "/nex" | "/say") {
                         events.push(ParsedEvent::ChatCommand(trimmed.to_string()));
                         continue;
                     }
@@ -3661,6 +3853,20 @@ impl ClientPacketSession {
         self.server_send_cipher.cipher(&mut pkt, 5);
         pkt
     }
+
+    /// Build an encrypted PLAYERTEXT (9) packet to send a chat message or server command.
+    pub fn build_player_text_packet(&mut self, text: &str) -> Vec<u8> {
+        let mut w = PacketWriter::new();
+        w.write_string(text);
+        let body = w.finish();
+        let total_len = (5 + body.len()) as u32;
+        let mut pkt = Vec::with_capacity(total_len as usize);
+        pkt.extend_from_slice(&total_len.to_be_bytes());
+        pkt.push(PKT_PLAYERTEXT);
+        pkt.extend_from_slice(&body);
+        self.server_send_cipher.cipher(&mut pkt, 5);
+        pkt
+    }
 }
 
 fn contains_ipv4(text: &str) -> bool {
@@ -3824,10 +4030,10 @@ fn class_max_stats(object_type: u16) -> Option<[i32; 8]> {
         804 => [720, 252, 65, 25, 75, 75, 40, 60], // Trickster
         805 => [670, 385, 70, 25, 60, 60, 75, 60], // Sorcerer
         806 => [720, 252, 70, 25, 60, 70, 60, 70], // Ninja
-        817 => [770, 252, 75, 30, 55, 55, 60, 60], // Samurai
-        818 => [670, 385, 55, 25, 55, 70, 45, 75], // Bard
-        819 => [670, 385, 60, 25, 60, 75, 40, 75], // Summoner
-        820 => [745, 252, 65, 25, 60, 65, 60, 50], // Kensei
+        785 => [770, 252, 75, 30, 55, 55, 60, 60], // Samurai
+        796 => [670, 385, 55, 25, 55, 70, 45, 75], // Bard
+        817 => [670, 385, 60, 25, 60, 75, 40, 75], // Summoner
+        818 => [745, 252, 65, 25, 60, 65, 60, 50], // Kensei
         _ => return None,
     })
 }
@@ -3837,14 +4043,14 @@ fn stat_pot_is_needed(item_name: &str, player: &PlayerState) -> bool {
         return true;
     };
     let lower = item_name.to_ascii_lowercase();
-    if lower.contains("life") { return player.max_hp < caps[0]; }
-    if lower.contains("mana") { return player.max_mp < caps[1]; }
-    if lower.contains("attack") { return player.atk < caps[2]; }
-    if lower.contains("defense") { return player.def < caps[3]; }
-    if lower.contains("speed") { return player.spd < caps[4]; }
-    if lower.contains("dexterity") { return player.dex < caps[5]; }
-    if lower.contains("vitality") { return player.vit < caps[6]; }
-    if lower.contains("wisdom") { return player.wis < caps[7]; }
+    if lower.contains("life") { return (player.max_hp - player.max_hp_boost) < caps[0]; }
+    if lower.contains("mana") { return (player.max_mp - player.max_mp_boost) < caps[1]; }
+    if lower.contains("attack") { return (player.atk - player.atk_boost) < caps[2]; }
+    if lower.contains("defense") { return (player.def - player.def_boost) < caps[3]; }
+    if lower.contains("speed") { return (player.spd - player.spd_boost) < caps[4]; }
+    if lower.contains("dexterity") { return (player.dex - player.dex_boost) < caps[5]; }
+    if lower.contains("vitality") { return (player.vit - player.vit_boost) < caps[6]; }
+    if lower.contains("wisdom") { return (player.wis - player.wis_boost) < caps[7]; }
     true
 }
 
@@ -3887,12 +4093,12 @@ fn should_loot_item(item_id: i32, cfg: &ProxyPluginConfig, player: Option<&Playe
     if item_matches_list(item_id, item_name, &cfg.loot_wishlist) {
         return true;
     }
-    // HP potions
-    if matches!(item_id, 2594 | 2736 | 2795) {
+    // HP consumables (pots, ichors, coral juice, elixirs, etc.)
+    if is_hp_consumable(item_id) {
         return cfg.loot_hp_pots;
     }
-    // MP potions
-    if matches!(item_id, 2595 | 2781 | 2796) {
+    // MP consumables (pots, rum, magic elixirs, etc.)
+    if is_mp_consumable(item_id) {
         return cfg.loot_mp_pots;
     }
     // Stat potions (Attack, Defense, Speed, Vitality, Wisdom, Dexterity + SB + Greater + Mystery)
@@ -3931,8 +4137,9 @@ fn should_loot_item(item_id: i32, cfg: &ProxyPluginConfig, player: Option<&Playe
                 GearCategory::Ring => tier >= cfg.min_ring_tier,
             };
         }
-        if (cfg.loot_uts || cfg.loot_sts) && *bag_type >= 5 && !is_non_ut_loot(name) {
-            return true;
+        if *bag_type >= 5 && !is_non_ut_loot(name) {
+            let is_st = *bag_type == 8 || name.ends_with(" ST");
+            return if is_st { cfg.loot_sts } else { cfg.loot_uts };
         }
     }
     false

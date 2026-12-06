@@ -7,6 +7,7 @@
 #include "Il2CppHook.h"
 #include "DbgFileLog.h"
 #include "features/control/FeatureState.h"
+#include "SpeedHack.h"
 #include "game/objects/GameObjects.h"
 #include "RuntimeOffsets.h"
 
@@ -250,7 +251,7 @@ float GetTilesPerSec(void* player)
     s.tileMultiplier = CallCalcMoveSpeedRaw(player);
     s.conditionsKnown = player && RuntimeOffsets::TryReadMapObjectConditions(player, &s.cond0, &s.cond1);
     s.gameTilesPerMs = CallGameMoveSpeedRaw(player);
-    return EffectiveTilesPerSec(s);
+    return EffectiveTilesPerSec(s) * SpeedHack::GetMoveScale();
 }
 
 void Reset()

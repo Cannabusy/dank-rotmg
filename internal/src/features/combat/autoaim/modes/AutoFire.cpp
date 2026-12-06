@@ -109,9 +109,14 @@ public:
 
     bool ScriptArmed() const
     {
-        return s_enabled.load(std::memory_order_relaxed) && s_scriptArmed.load(std::memory_order_relaxed);
+        return s_enabled.load(std::memory_order_relaxed)
+            && (s_scriptArmed.load(std::memory_order_relaxed) || s_autoEngage.load(std::memory_order_relaxed));
     }
-    bool ManualEngaged() const { return s_diagEngaged.load(std::memory_order_relaxed); }
+    bool ManualEngaged() const
+    {
+        const int vk = s_hotkeyVk.load(std::memory_order_relaxed);
+        return vk != 0 && InputFocus::KeyDown(vk);
+    }
     bool ShootReady() const
     {
         return ShootRuntime::IsFiringResolved();
@@ -145,8 +150,13 @@ public:
     {
         EnemyTracker::Tick();
         AutoFireDecision::EnemyView v;
+        const bool shootInvuln = AutoAim::IsShootInvulnerable();
+        const bool shootStasis = AutoAim::IsShootStasis();
         for (const EnemyTracker::Entry& e : EnemyTracker::GetSnapshot()) {
             if (e.id != id) continue;
+            // Refuse script auto-fire against invulnerable/stasis targets unless explicitly allowed,
+            // preventing phantom client-side attack swings while no damage can land.
+            if ((e.isInvulnerable && !shootInvuln) || (e.isStasis && !shootStasis)) break;
             v.found = true;
             v.hp = e.hp;
             v.x = e.x;
@@ -159,8 +169,8 @@ public:
     {
         const WeaponProfile weapon = AutoAim::GetWeaponProfile();   // copy: the render thread refreshes it
         float r = weapon.isResolved
-            ? (weapon.rangeTiles + 0.5f)
-            : TargetSelector::AutoAimSelectionRangeTiles(weapon, AutoAim::GetRangeLeadBias());
+            ? (weapon.rangeTiles + 0.15f)
+            : std::min(TargetSelector::AutoAimSelectionRangeTiles(weapon, AutoAim::GetRangeLeadBias()), 9.5f);
         if (KillAura::IsEnabled()) {
             const float kaR = KillAura::GetEffectiveRangeTiles();
             if (kaR > r) r = kaR;
@@ -170,35 +180,55 @@ public:
     bool Fire(float px, float py, float tx, float ty)
     {
         uint64_t conds = 0;
+        bool dazed = false;
         if (Game::Character(m_local).Conditions(conds)) {
             using CE = RuntimeOffsets::ConditionEffects;
             if (RuntimeOffsets::HasCondition(conds, CE::Stunned) ||
                 RuntimeOffsets::HasCondition(conds, CE::Paused) ||
                 RuntimeOffsets::HasCondition(conds, CE::Stasis) ||
                 RuntimeOffsets::HasCondition(conds, CE::Petrified))
-                return true;
+                return false;
+            dazed = RuntimeOffsets::HasCondition(conds, CE::Dazed);
         }
 
         const ULONGLONG nowMs = GetTickCount64();
         const uint64_t lastSpawn = WeaponCalibrator::GetLastSpawnMs();
         const float estPeriod = WeaponCalibrator::GetEstimatedPeriodMs();
-        if (lastSpawn > 0 && estPeriod > 60.f && nowMs > lastSpawn) {
-            const ULONGLONG cooldownWait = static_cast<ULONGLONG>(estPeriod * 0.85f);
-            if (nowMs - lastSpawn < (cooldownWait > 80ULL ? cooldownWait : 80ULL))
+        const float dazedMul = dazed ? 2.0f : 1.0f;
+        if (lastSpawn > 0 && nowMs > lastSpawn) {
+            const ULONGLONG minWait = (estPeriod > 60.f)
+                ? static_cast<ULONGLONG>(std::ceil(estPeriod * dazedMul * 1.04f))
+                : static_cast<ULONGLONG>(180.f * dazedMul);
+            if (nowMs - lastSpawn < (minWait > 75ULL ? minWait : 75ULL))
                 return true;
         }
 
-        // If the previous pull didn't spawn a projectile, back off to 280ms
-        // so we don't keep triggering the client attack animation while idle/cooldown.
+        // Track whether the previous ShootWithAngle call actually spawned a projectile.
+        // Calling ShootWithAngle while unable to fire starts a phantom client swing
+        // animation, so back off cleanly and do not hold a dry swing loop.
         static ULONGLONG s_lastPullMs = 0;
         static uint64_t  s_spawnAtLastPull = 0;
+        static uint32_t  s_dryPulls = 0;
         const bool spawnedSinceLastPull = (lastSpawn > s_spawnAtLastPull);
-        const ULONGLONG retryDelay = spawnedSinceLastPull ? 100ULL : 280ULL;
+        if (spawnedSinceLastPull) s_dryPulls = 0;
+        const ULONGLONG normalDelay = (estPeriod > 60.f)
+            ? std::max<ULONGLONG>(95ULL, static_cast<ULONGLONG>(estPeriod * dazedMul * 1.02f))
+            : static_cast<ULONGLONG>(180.f * dazedMul);
+        const ULONGLONG retryDelay = spawnedSinceLastPull
+            ? normalDelay
+            : (s_dryPulls >= 3 ? 1200ULL : (s_dryPulls >= 1 ? 700ULL : normalDelay));
         if (nowMs - s_lastPullMs < retryDelay)
-            return true;
+            return s_dryPulls == 0;
         if (!ShootRuntime::CallShootWithAngle(m_local, AutoAim::ShotAngleTo(px, py, tx, ty))) return false;
+        const uint64_t spawnAfter = WeaponCalibrator::GetLastSpawnMs();
         s_lastPullMs = nowMs;
-        s_spawnAtLastPull = lastSpawn;
+        s_spawnAtLastPull = spawnAfter;
+        if (spawnAfter <= lastSpawn) {
+            if (s_dryPulls < 10) ++s_dryPulls;
+            return s_dryPulls < 2;
+        } else {
+            s_dryPulls = 0;
+        }
         s_scriptPulls.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
@@ -227,16 +257,27 @@ static void DiagScriptState(AutoFireDecision::Block block)
     s_lastLogMs = now;
 }
 
+static void SendCleanMouseRelease()
+{
+    if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) return;
+    HWND hwnd = InputFocus::GetGameWindow();
+    if (!hwnd || !IsWindow(hwnd)) hwnd = GetForegroundWindow();
+    if (!hwnd) return;
+    POINT pt{};
+    if (!GetCursorPos(&pt) || !ScreenToClient(hwnd, &pt)) {
+        pt.x = 0;
+        pt.y = 0;
+    }
+    PostMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(pt.x, pt.y));
+}
+
 static void GameThreadTickBody()
 {
     static bool s_wasFiring = false;
     if (FeatureState::GetInSafeZone()) {
         if (s_wasFiring) {
             s_wasFiring = false;
-            if (InputFocus::GameHasFocus() && !InputFocus::KeyDown(VK_LBUTTON)) {
-                if (HWND hwnd = GetForegroundWindow())
-                    PostMessageW(hwnd, WM_LBUTTONUP, 0, 0);
-            }
+            SendCleanMouseRelease();
         }
         return;
     }
@@ -244,10 +285,7 @@ static void GameThreadTickBody()
     const AutoFireDecision::Block block = AutoFireDecision::ScriptStep(s_mapWatch, world, GetTickCount64());
     const bool nowFiring = (block == AutoFireDecision::Block::None);
     if (s_wasFiring && !nowFiring) {
-        if (InputFocus::GameHasFocus() && !InputFocus::KeyDown(VK_LBUTTON)) {
-            if (HWND hwnd = GetForegroundWindow())
-                PostMessageW(hwnd, WM_LBUTTONUP, 0, 0);
-        }
+        SendCleanMouseRelease();
     }
     s_wasFiring = nowFiring;
     s_diagScriptBlock.store(static_cast<uint8_t>(block), std::memory_order_relaxed);
@@ -360,10 +398,11 @@ void GameThreadTick()
 
 void SetEnabled(bool on)
 {
-    s_enabled.store(on, std::memory_order_relaxed);
+    const bool prev = s_enabled.exchange(on, std::memory_order_relaxed);
     if (!on) {
         s_autoEngage.store(false, std::memory_order_relaxed);
         s_scriptArmed.store(false, std::memory_order_relaxed);
+        if (prev) SendCleanMouseRelease();
     }
 }
 bool IsEnabled() { return s_enabled.load(std::memory_order_relaxed); }

@@ -30,7 +30,8 @@ int BuildHeartbeatResp(char* buf, int bufSize);   // {"type":"heartbeatResp"}
 int BuildUnresolvedClasses(char* buf, int bufSize, const char* classes);
 int BuildPlayer(char* buf, int bufSize);
 int BuildHotkeyEvent(char* buf, int bufSize, const char* pluginId, const char* action, bool value);
-int BuildThreats(char* buf, int bufSize, const char* threats);
+int BuildThreats(char* buf, int bufSize, const char* threats,
+                 int32_t liveHp = -1, int32_t liveMaxHp = 0, int32_t liveDef = -1);
 int BuildAim(char* buf, int bufSize, const char* payload);
 int BuildCamera(char* buf, int bufSize, const IpcCamera& cam);
 

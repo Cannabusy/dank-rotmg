@@ -624,13 +624,6 @@ static void MovePlayer(float targetWorldX, float targetWorldY, float dt,
 
     float maxStep = tps * dt * speedMult;
 
-    {
-        float tileSpd = WorldTAB::GetTileSpeed(
-            static_cast<int>(floorf(playerX)),
-            static_cast<int>(floorf(playerY)));
-        if (tileSpd > 1.0f) maxStep *= 1.5f;
-    }
-
     float step  = (mag < maxStep) ? mag : maxStep;
     float wantX = playerX + (dx / mag) * step;
     float wantY = playerY + (dy / mag) * step;
@@ -1112,7 +1105,7 @@ void TestTAB::Tick(bool menuVisible)
     {
         bool active = false;
 
-        if (localPlayer && IsAnyAutoDodgeEnabled()) {
+        if (localPlayer && IsAnyAutoDodgeEnabled() && !FeatureState::GetInSafeZone()) {
             // XDodge / UDodge runs from Detour_AppEngineUpdate — install the hook lazily.
             DangerPlanner::TryInstall();
             active = true;   // dodge is steering.
@@ -1143,12 +1136,14 @@ void TestTAB::Tick(bool menuVisible)
                 float dy = g_walkY - py;
                 if (sqrtf(dx * dx + dy * dy) < 0.2f) {
                     FeatureState::SetWalkTarget(g_walkX, g_walkY, false);
+                    TestTAB::SetBotWalkTarget(g_walkX, g_walkY, false);
                 } else {
                     const WalkWaypoint wp = GetWalkStepTarget(px, py, g_walkX, g_walkY);
                     MovePlayer(wp.x, wp.y, dt, px, py, localPlayer);
                 }
             } else {
                 FeatureState::SetWalkTarget(g_walkX, g_walkY, false);
+                TestTAB::SetBotWalkTarget(g_walkX, g_walkY, false);
             }
         }
         else if (!dodgeMoved && !dodgeHandlesNav && g_followMouse && !menuVisible && g_w2sValid && localPlayer
@@ -1235,18 +1230,18 @@ void TestTAB::Tick(bool menuVisible)
                 // wins, whichever is nearer to the cursor. Enemies get
                 // lock-follow (orbit at weapon range), players get
                 // follow-pursuit (walk toward them while dodging).
-                // 2.0 tile click radius squared = 4.0.
+                // 3.5 tile click radius squared = 12.25 for easy lock-on at distance.
                 int32_t bestEnemyId = 0;
-                float   bestEnemyD2 = 4.0f;
+                float   bestEnemyD2 = 12.25f;
                 int32_t bestPlayerId = 0;
-                float   bestPlayerD2 = 4.0f;
+                float   bestPlayerD2 = 12.25f;
 
                 struct HoverCtx {
                     float   mx, my;
                     float   bestD2;
                     int32_t bestId;
                 };
-                HoverCtx ectx{ g_mouseWorldX, g_mouseWorldY, 4.0f, 0 };
+                HoverCtx ectx{ g_mouseWorldX, g_mouseWorldY, 12.25f, 0 };
                 AutoAim::EnumerateLiveEnemies(
                     [](float ex, float ey, int32_t id, void* user) {
                         HoverCtx* c = static_cast<HoverCtx*>(user);
@@ -1522,16 +1517,13 @@ void TestTAB::SetBotWalkTarget(float worldX, float worldY, bool active)
         g_walkX        = worldX;
         g_walkY        = worldY;
         g_walkActive   = true;
-        // Keep the legacy planner override for older movement modes, and feed
-        // the dedicated walk-goal channel consumed by the unified UDodge
-        // waypoint planner. SDK navigation enters native movement here.
-        DangerPlanner::SetExternalGoal(worldX, worldY);
+        // Feed the dedicated walk-goal channel consumed by UDodge AND by
+        // DangerPlanner::GetExternalGoal arbitration (Tier 2 priority).
         DangerPlanner::SetWalkGoal(worldX, worldY);
     } else {
         g_walkActive = false;
         g_walkPath.clear();
         g_walkPathIdx = 0;
-        DangerPlanner::ClearExternalGoal();
         DangerPlanner::ClearWalkGoal();
     }
 }

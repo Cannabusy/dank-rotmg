@@ -477,7 +477,8 @@ static GroundThreat PredictGroundDamage(void* lp, const PlayerMotion& pm, float 
     return out;
 }
 
-static void PublishThreats(const std::vector<Threat>& threats, const GroundThreat& ground)
+static void PublishThreats(const std::vector<Threat>& threats, const GroundThreat& ground,
+                           int32_t liveHp, int32_t liveMaxHp, int32_t liveDef)
 {
     IpcThreat out[kIpcMaxThreats];
     int n = 0;
@@ -499,8 +500,8 @@ static void PublishThreats(const std::vector<Threat>& threats, const GroundThrea
     // Load-shedding this tick: we hit the threat cap or the ground-event cap, so
     // the client is seeing a partial picture. Signal it so auto-nexus can respond
     // conservatively instead of trusting an incomplete list.
-    const bool truncated = (n >= kIpcMaxThreats) || (ground.count >= kIpcMaxGroundEvents);
-    IpcBridge_PublishThreats(out, n, g, truncated);
+    const bool truncated = (threats.size() > static_cast<size_t>(kIpcMaxThreats)) || (ground.count >= kIpcMaxGroundEvents);
+    IpcBridge_PublishThreats(out, n, g, truncated, liveHp, liveMaxHp, liveDef);
 }
 
 static void RunAutoNexus()
@@ -535,7 +536,9 @@ static void RunAutoNexus()
         serverPm.vx = 0.f;
         serverPm.vy = 0.f;
     }
-    const float horizon = std::max(0.f, std::min(kMaxHorizonMs, g_predTimeMs));
+    // Scan at least 360 ms ahead (+120 ms RTT slack on user horizon) so client-side
+    // RTT-compensated auto-nexus always receives full burst visibility.
+    const float horizon = std::max(360.f, std::min(kMaxHorizonMs, g_predTimeMs + 120.f));
 
     const float fieldVx = pm.vx, fieldVy = pm.vy;
     ObserveVelocity(pm.x, pm.y, pm.vx, pm.vy);
@@ -649,7 +652,7 @@ static void RunAutoNexus()
     // publish it (with an empty projectile list when suppressed).
     const GroundThreat ground = PredictGroundDamage(lp, hasServerAnchor ? serverPm : pm, horizon);
 
-    PublishThreats(threats, ground);
+    PublishThreats(threats, ground, hp, maxHp, defense);
     g_vizUpdatedMs = GetTickCount64();
 }
 

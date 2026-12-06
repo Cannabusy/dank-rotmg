@@ -13,6 +13,7 @@
 #include "DbgFileLog.h"
 
 #include <Windows.h>
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -33,6 +34,7 @@ struct VelEntry {
     float     x = 0.f, y = 0.f;
     ULONGLONG t = 0;
     float     vx = 0.f, vy = 0.f;
+    float     velConfidence = 1.0f;
 };
 
 // Builder-owned: touched only while s_buildMutex is held (see Tick).
@@ -66,14 +68,25 @@ static void UpdateVelocity(int32_t id, float ex, float ey, ULONGLONG now, void* 
 
     auto it = s_velMap.find(id);
     if (it == s_velMap.end()) {
-        s_velMap[id] = { ex, ey, now, haveMo ? moVx : 0.f, haveMo ? moVy : 0.f };
+        s_velMap[id] = { ex, ey, now, haveMo ? moVx : 0.f, haveMo ? moVy : 0.f, 1.0f };
         return;
     }
 
     VelEntry& e = it->second;
     if (haveMo) {
-        e.vx = e.vx * (1.f - kMoVelSmooth) + moVx * kMoVelSmooth;
-        e.vy = e.vy * (1.f - kMoVelSmooth) + moVy * kMoVelSmooth;
+        const float dot = moVx * e.vx + moVy * e.vy;
+        const float oldMagSq = e.vx * e.vx + e.vy * e.vy;
+        if (dot < 0.f && oldMagSq > 1e-8f) {
+            // Sharp reversal: discard opposite-direction momentum immediately so AutoAim
+            // doesn't lag behind or aim on the wrong side of rapidly weaving targets.
+            e.velConfidence = 0.55f;
+            e.vx = moVx;
+            e.vy = moVy;
+        } else {
+            e.velConfidence = (std::min)(1.0f, e.velConfidence + 0.18f);
+            e.vx = e.vx * (1.f - kMoVelSmooth) + moVx * kMoVelSmooth;
+            e.vy = e.vy * (1.f - kMoVelSmooth) + moVy * kMoVelSmooth;
+        }
         e.x = ex; e.y = ey; e.t = now;
         return;
     }
@@ -88,6 +101,14 @@ static void UpdateVelocity(int32_t id, float ex, float ey, ULONGLONG now, void* 
         const float dtC = (dt < 1.f) ? 1.f : (dt > 500.f ? 500.f : dt);
         float ivx = dx / dtC, ivy = dy / dtC;
         const float mag = sqrtf(ivx * ivx + ivy * ivy);
+        if (mag > 0.045f) {
+            // Teleport-sized jump (>45 tps): reset lead instead of throwing aim off-screen.
+            e.vx = 0.f;
+            e.vy = 0.f;
+            e.velConfidence = 0.15f;
+            e.t = now;
+            return;
+        }
         if (mag > kMaxInstTilesPerMs && mag > 1e-8f) {
             const float s = kMaxInstTilesPerMs / mag;
             ivx *= s; ivy *= s;
@@ -96,11 +117,14 @@ static void UpdateVelocity(int32_t id, float ex, float ey, ULONGLONG now, void* 
         if (dt >= kServerTickMsMin && dt <= kServerTickMsMax)
             blend = 0.9f;
         if (e.t != 0) {
-            // If enemy sharply reversed direction, snap velocity instead of averaging opposite vectors.
+            // When reversing direction (>90 deg turn), discard stale pre-turn velocity
+            // immediately and moderate confidence briefly instead of aiming backwards.
             if (ivx * e.vx + ivy * e.vy < 0.f) {
+                e.velConfidence = 0.45f;
                 e.vx = ivx;
                 e.vy = ivy;
             } else {
+                e.velConfidence = (std::min)(1.0f, e.velConfidence + 0.20f);
                 e.vx = e.vx * (1.f - blend) + ivx * blend;
                 e.vy = e.vy * (1.f - blend) + ivy * blend;
             }
@@ -439,6 +463,9 @@ static void BuildLocked(ULONGLONG now, EnemyTracker::WatchVerdict& watch)
         if (it != s_velMap.end()) {
             e.vx = it->second.vx;
             e.vy = it->second.vy;
+            e.velConfidence = it->second.velConfidence;
+        } else {
+            e.velConfidence = 1.0f;
         }
         s_building.push_back(e);
     });

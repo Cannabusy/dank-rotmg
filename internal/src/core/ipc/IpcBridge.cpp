@@ -108,21 +108,28 @@ void IpcBridge_EmitNavStatus(const char* goalKind, uint64_t goalId, uint64_t gen
 
 static std::mutex s_threatsMutex;
 static IpcThreat  s_threats[kIpcMaxThreats];
-static int        s_threatCount     = 0;
-static bool       s_threatsPending  = false;
+static int        s_threatCount      = 0;
+static bool       s_threatsPending   = false;
 static bool       s_threatsTruncated = false;
 static IpcGround  s_ground;
+static int32_t    s_liveHp           = -1;
+static int32_t    s_liveMaxHp        = 0;
+static int32_t    s_liveDef          = -1;
 
-void IpcBridge_PublishThreats(const IpcThreat* threats, int count, const IpcGround& ground, bool truncated)
+void IpcBridge_PublishThreats(const IpcThreat* threats, int count, const IpcGround& ground, bool truncated,
+                              int32_t liveHp, int32_t liveMaxHp, int32_t liveDef)
 {
     if (count < 0) count = 0;
     if (count > kIpcMaxThreats) count = kIpcMaxThreats;
     std::lock_guard<std::mutex> lk(s_threatsMutex);
     for (int i = 0; i < count; ++i) s_threats[i] = threats[i];
-    s_threatCount     = count;
-    s_ground          = ground;
+    s_threatCount      = count;
+    s_ground           = ground;
     s_threatsTruncated = truncated;
-    s_threatsPending  = true;
+    s_liveHp           = liveHp;
+    s_liveMaxHp        = liveMaxHp;
+    s_liveDef          = liveDef;
+    s_threatsPending   = true;
 }
 
 static std::mutex s_aimMutex;
@@ -240,6 +247,7 @@ static bool WriteThreats(HANDLE hPipe, char* msgBuf, int msgBufSize)
     IpcGround localGround{};
     int  n         = 0;
     bool truncated = false;
+    int32_t liveHp = -1, liveMaxHp = 0, liveDef = -1;
     {
         std::lock_guard<std::mutex> lk(s_threatsMutex);
         if (!s_threatsPending) return true;   // nothing new
@@ -248,12 +256,15 @@ static bool WriteThreats(HANDLE hPipe, char* msgBuf, int msgBufSize)
         for (int i = 0; i < n; ++i) local[i] = s_threats[i];
         localGround = s_ground;
         truncated   = s_threatsTruncated;
+        liveHp      = s_liveHp;
+        liveMaxHp   = s_liveMaxHp;
+        liveDef     = s_liveDef;
     }
 
     char payload[kThreatPayloadMax] = {};
     if (IpcMessages::EncodeThreats(payload, sizeof(payload), local, n, localGround, truncated) < 0)
         return true;   // encode failure — skip this tick
-    const int len = IpcMessages::BuildThreats(msgBuf, msgBufSize, payload);
+    const int len = IpcMessages::BuildThreats(msgBuf, msgBufSize, payload, liveHp, liveMaxHp, liveDef);
     return IpcFraming::WriteMessage(hPipe, msgBuf, len);
 }
 
@@ -443,7 +454,7 @@ DWORD WINAPI IpcBridgeThread(LPVOID)
                 s_conn.lastHeartbeatSent = now;
             }
 
-            if (now - lastPlayerPush >= 200) {
+            if (now - lastPlayerPush >= 60) {
                 lastPlayerPush = now;
                 len = IpcMessages::BuildPlayer(msgBuf, sizeof(msgBuf));
                 if (!IpcFraming::WriteMessage(hPipe, msgBuf, len)) {

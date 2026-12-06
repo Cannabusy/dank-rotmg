@@ -241,6 +241,71 @@ export function resolveScriptCapabilities(scriptId: string, scriptName: string, 
     };
   }
 
+  // 4a. Nexus Dungeon Farmer (nexus-dungeon-farmer/index.mjs)
+  if (hay.includes("nexus") && hay.includes("dungeon")) {
+    return {
+      supportsEquipment: false,
+      supportsRunOrder: false,
+      addons: [
+        { id: "ghall-restock", name: "Guild Hall Pot Restock", description: "Say 'pots' in Guild Hall to restock HP/MP pots when low.", defaultEnabled: true },
+        { id: "phase-intel", name: "Boss Phase Autopilot", description: "Auto-pause fire on counters/invuln and adapt dodge standoff per phase.", defaultEnabled: true },
+      ],
+      tabs: [
+        {
+          id: "main",
+          label: "Nexus & Chaining",
+          groups: [
+            {
+              title: "Portal Selection & Group Follow",
+              fields: [
+                { key: "targetPortals", label: "Target portals CSV or 'all'", type: "text", defaultValue: "all" },
+                { key: "ignoreRealmPortals", label: "Skip Realm portals (Nexus keys only)", type: "checkbox", defaultValue: true },
+                { key: "portalMinPlayers", label: "Min nearby players at portal", type: "number", defaultValue: 1, min: 0, max: 85 },
+                { key: "followGroupInDungeon", label: "Follow group after looting", type: "checkbox", defaultValue: true },
+                { key: "followLeaderIgn", label: "Preferred Leader IGN (optional)", type: "text", defaultValue: "" },
+                { key: "chainStrategy", label: "Branching portal choice", type: "select", defaultValue: "Follow Group", options: ["Follow Group", "Void > Cult", "Cult > Void", "Closest Portal"] },
+                { key: "returnToCenterInNexus", label: "Anchor Nexus wait position", type: "checkbox", defaultValue: true },
+                { key: "enforceSafeWalk", label: "Enforce A* SafeWalk", type: "checkbox", defaultValue: true },
+                { key: "allowNexusLoop", label: "Continuous Nexus-Dungeon loop", type: "checkbox", defaultValue: true },
+              ],
+            },
+          ],
+        },
+        {
+          id: "supply",
+          label: "Guild Hall Pots",
+          groups: [
+            {
+              title: "Automatic Potion Chest Loop",
+              fields: [
+                { key: "enableGhallRestock", label: "Restock HP/MP pots in Guild Hall", type: "checkbox", defaultValue: true },
+                { key: "minHpPots", label: "Restock if HP pots below", type: "number", defaultValue: 4, min: 0, max: 14 },
+                { key: "minMpPots", label: "Restock if MP pots below", type: "number", defaultValue: 2, min: 0, max: 14 },
+                { key: "targetHpPots", label: "Target HP pots", type: "number", defaultValue: 6, min: 1, max: 14 },
+                { key: "targetMpPots", label: "Target MP pots", type: "number", defaultValue: 6, min: 0, max: 14 },
+                { key: "ghallChatTrigger", label: "Chat phrase in Guild Hall", type: "text", defaultValue: "pots" },
+                { key: "ghallRestockCooldownSec", label: "Restock retry cooldown", type: "number", defaultValue: 60, min: 15, max: 300, unit: "sec" },
+              ],
+            },
+          ],
+        },
+        {
+          id: "combat",
+          label: "Boss & Loot",
+          groups: [
+            {
+              title: "Phase Prediction & Bag Holding",
+              fields: [
+                { key: "usePhasePrediction", label: "Enable boss phase prediction (hold counters/invuln)", type: "checkbox", defaultValue: true },
+                { key: "maxBagWaitMs", label: "Hold for nearby loot up to", type: "number", defaultValue: 3500, min: 500, max: 10000, step: 250, unit: "ms" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+  }
+
   // 4. Realm Farmer (farmer/index.mjs)
   if (hay.includes("farmer") || hay.includes("realm")) {
     return {

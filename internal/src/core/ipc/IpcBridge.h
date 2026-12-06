@@ -48,7 +48,8 @@ constexpr int kIpcMaxThreats = 32;
 // `truncated` — the publisher had to shed threats/ground events this tick, so
 // the client's picture is known-partial (see plan 19). Threaded into the wire
 // payload's trailing flag by EncodeThreats.
-void IpcBridge_PublishThreats(const IpcThreat* threats, int count, const IpcGround& ground, bool truncated);
+void IpcBridge_PublishThreats(const IpcThreat* threats, int count, const IpcGround& ground, bool truncated,
+                              int32_t liveHp = -1, int32_t liveMaxHp = 0, int32_t liveDef = -1);
 
 // ── Killaura aim state ───────────────────────────────────────────────────
 // Wire schema v2 (encoder: IpcMessages::EncodeAim, decoder: client

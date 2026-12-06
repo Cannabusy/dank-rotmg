@@ -348,10 +348,10 @@ const CLASS_MAX_CAPS: Record<number, [number, number, number, number, number, nu
   804: [720, 252, 65, 25, 75, 75, 40, 60], // Trickster
   805: [670, 385, 70, 25, 60, 60, 75, 60], // Sorcerer
   806: [720, 252, 70, 25, 60, 70, 60, 70], // Ninja
-  817: [770, 252, 75, 30, 55, 55, 60, 60], // Samurai
-  818: [670, 385, 55, 25, 55, 70, 45, 75], // Bard
-  819: [670, 385, 60, 25, 60, 75, 40, 75], // Summoner
-  820: [745, 252, 65, 25, 60, 65, 60, 50], // Kensei
+  785: [770, 252, 75, 30, 55, 55, 60, 60], // Samurai
+  796: [670, 385, 55, 25, 55, 70, 45, 75], // Bard
+  817: [670, 385, 60, 25, 60, 75, 40, 75], // Summoner
+  818: [745, 252, 65, 25, 60, 65, 60, 50], // Kensei
 };
 
 function computePotsSummary(p?: {
@@ -1272,7 +1272,7 @@ export function HomeTab({
                     <input type="checkbox" checked={autoCallPortals} onChange={(e) => setAutoCallPortals(e.target.checked)} />
                     Auto-Call
                   </label>
-                  <button className="btn-ghost-dank btn-xs" onClick={() => invoke("set_plugin_setting", { plugin: "follow", key: "walkTargetActive", value: false }).catch(() => {})}>
+                  <button className="btn-ghost-dank btn-xs" onClick={() => invoke("clear_walk_target").catch(() => {})}>
                     Stop Walk
                   </button>
                 </div>
@@ -1342,7 +1342,7 @@ export function HomeTab({
                     </span>
                     <button
                       className="btn-kush btn-xs"
-                      onClick={() => invoke("send_proxy_command", { command: `/goto ${r.serverIp}` }).catch(() => {})}
+                      onClick={() => invoke("send_chat_command", { command: `/goto ${r.serverIp}` }).catch(() => {})}
                       title={`Direct connect to ${r.serverIp}`}
                     >
                       Connect
@@ -4269,13 +4269,12 @@ function syncPluginToBackend(plugin: PluginDef, vals: Record<string, any>) {
   if (plugin.id === "anti-lag") {
     sendProxySetting("_ui_antiLagEnabled", on);
     if (on) {
-      sendProxySetting("_ui_hideOtherPlayers", !!v("_ui_hideOtherPlayers", false));
-      sendProxySetting("_ui_showGuildPlayers", !!v("_ui_showGuildPlayers", true));
-      sendProxySetting("_ui_allyPlayerSize", Number(v("_ui_allyPlayerSize", 100)));
-      sendProxySetting("_ui_localPlayerSize", Number(v("_ui_localPlayerSize", 100)));
-      sendProxySetting("_ui_petVisibility", Number(v("_ui_petVisibility", "0")));
-      sendProxySetting("_ui_stripParticles", !!v("_ui_stripParticles", true));
-      sendProxySetting("_ui_stripProjectileVisuals", !!v("_ui_stripProjectileVisuals", true));
+      for (const s of plugin.settings) {
+        if (s.key.startsWith("_ui_")) {
+          const sv = v(s.key, s.default);
+          if (sv !== undefined) sendProxySetting(s.key, sv);
+        }
+      }
     }
     return;
   }
@@ -4290,7 +4289,11 @@ function syncPluginToBackend(plugin: PluginDef, vals: Record<string, any>) {
   }
   if (plugin.id === "damage-sniffer") {
     sendProxySetting("_ui_damageSnifferEnabled", on);
-    if (on) sendProxySetting("_ui_logHits", !!v("_ui_logHits", false));
+    if (on) {
+      sendProxySetting("_ui_logHits", !!v("_ui_logHits", false));
+      sendProxySetting("_ui_dpsWindow", Number(v("_ui_dpsWindow", 10)));
+      sendProxySetting("_ui_bossPhaseAlerts", !!v("_ui_bossPhaseAlerts", true));
+    }
     return;
   }
   if (plugin.id === "packet-logger") {
@@ -4298,6 +4301,8 @@ function syncPluginToBackend(plugin: PluginDef, vals: Record<string, any>) {
     if (on) {
       sendProxySetting("_ui_logServer", !!v("_ui_logServer", true));
       sendProxySetting("_ui_logClient", !!v("_ui_logClient", false));
+      sendProxySetting("_ui_packetDumpHex", !!v("_ui_packetDumpHex", false));
+      sendProxySetting("_ui_recordBehavior", !!v("_ui_recordBehavior", false));
     }
     return;
   }
@@ -4365,7 +4370,12 @@ function syncPluginToBackend(plugin: PluginDef, vals: Record<string, any>) {
     sendProxySetting("_ui_bootsOnGroundGuard", on ? !!v("_ui_bootsOnGroundGuard", false) : false);
     return;
   }
-  if (plugin.id === "connect-tools" || plugin.id === "dungeon-tp" || plugin.id === "ping-watcher") {
+  if (plugin.id === "connect-tools") {
+    sendProxySetting("_ui_defaultServer", v("_ui_defaultServer", "0"));
+    sendProxySetting("_ui_blockIpLeak", on ? !!v("_ui_blockIpLeak", true) : false);
+    return;
+  }
+  if (plugin.id === "dungeon-tp" || plugin.id === "ping-watcher") {
     return;
   }
   if (plugin.id === "portal-tools") {
@@ -4460,10 +4470,10 @@ function syncPluginToBackend(plugin: PluginDef, vals: Record<string, any>) {
   }
   if (on) {
     for (const s of plugin.settings) {
-      if (s.key.startsWith("_ui_") && (plugin.id === "auto-nexus" || plugin.id === "killaura" || plugin.id === "auto-ability")) {
-        const sv = v(s.key);
+      if (s.key.startsWith("_ui_")) {
+        const sv = v(s.key, s.default);
         if (sv !== undefined) sendProxySetting(s.key, sv);
-      } else if (!s.key.startsWith("_ui_") && s.key !== primaryKey && s.type !== "button") {
+      } else if (s.key !== primaryKey && s.type !== "button") {
         const sv = v(s.key);
         if (sv !== undefined) sendDllSetting(plugin.id, s.key, sv);
       }
@@ -4474,9 +4484,10 @@ function syncPluginToBackend(plugin: PluginDef, vals: Record<string, any>) {
   }
   if (plugin.id === "speed-hack" && !on) {
     sendDllSetting(plugin.id, "speedHackMult", 1.0);
+    sendProxySetting("_ui_holdSlowWalkEnabled", false);
   }
   if (plugin.id === "follow" && !on) {
-    sendDllSetting(plugin.id, "walkTargetActive", false);
+    invoke("clear_walk_target").catch(() => {});
   }
 }
 
@@ -4662,32 +4673,7 @@ export default function App() {
     return () => { unlisten.then((fn) => fn()); };
   }, [autoTpEnabled, autoTpFilter]);
 
-  // Hold-to-Slow-Walk (Shift)
-  const holdSlowEnabled = !!pluginValues["speed-hack._ui_holdSlowWalkEnabled"];
-  const holdSlowMult = Number(pluginValues["speed-hack._ui_holdSlowWalkMult"] ?? 0.6);
-  const normalSpeedMult = Number(pluginValues["speed-hack.speedHackMult"] ?? 1.0);
-  useEffect(() => {
-    if (!holdSlowEnabled) return;
-    let active = false;
-    const onDown = (e: KeyboardEvent) => {
-      if (e.key === "Shift" && !active) {
-        active = true;
-        sendDllSetting("speed-hack", "speedHackMult", holdSlowMult);
-      }
-    };
-    const onUp = (e: KeyboardEvent) => {
-      if (e.key === "Shift" && active) {
-        active = false;
-        sendDllSetting("speed-hack", "speedHackMult", normalSpeedMult);
-      }
-    };
-    window.addEventListener("keydown", onDown);
-    window.addEventListener("keyup", onUp);
-    return () => {
-      window.removeEventListener("keydown", onDown);
-      window.removeEventListener("keyup", onUp);
-    };
-  }, [holdSlowEnabled, holdSlowMult, normalSpeedMult]);
+  // Hold-to-Slow-Walk (Shift) is handled natively inside the DLL via SpeedHack::GetMoveScale().
 
   // Map-Based Profile Auto-Switcher
   const lastAutoMapRef = useRef("");
@@ -4697,14 +4683,19 @@ export default function App() {
     if (m === lastAutoMapRef.current) return;
     lastAutoMapRef.current = m;
     const isEndgame = /sanctuary|shatters|lost halls|void|oryx's castle|wine cellar|fungal|nest|moonlight/i.test(m);
-    const isSafe = /^(nexus|vault|guild hall|pet yard|cloth bazaar|daily quest room)$/i.test(m);
+    const isSafe = /^(nexus|vault|guild hall|pet yard|cloth bazaar|daily quest room|daily login room)$/i.test(m);
     if (isEndgame) {
       invoke("set_proxy_plugin", { key: "_ui_antiLagEnabled", value: true }).catch(() => {});
-      sendDllSetting("auto-dodge", "autoDodgeMode", "7");
+      sendDllSetting("auto-dodge", "autoDodgeMode", 7);
     } else if (isSafe) {
       invoke("set_proxy_plugin", { key: "_ui_antiLagEnabled", value: false }).catch(() => {});
     }
   }, [mapAutoProfile, player?.map]);
+
+  // Reset per-map auto-called portal IDs on map change
+  useEffect(() => {
+    calledPortalsRef.current.clear();
+  }, [player?.map]);
 
   // Auto-Call Rare Portals
   useEffect(() => {
@@ -4801,7 +4792,7 @@ export default function App() {
   useEffect(() => {
     const FEATURE_TO_PLUGIN: Record<string, string> = {
       autoAimEnabled: "auto-aim",
-      autoFireEnabled: "auto-aim",
+      autoFireEnabled: "auto-shoot",
       killauraEnabled: "killaura",
       autoAbilityEnabled: "auto-ability",
       autoNexusEnabled: "auto-nexus",
@@ -4809,8 +4800,11 @@ export default function App() {
       playerNoclipEnabled: "noclip",
       udodgeSafeWalk: "safe-walk",
       followEntityActive: "follow",
+      tileIndicatorEnabled: "tile-indicator",
       _ui_bigLootBags: "big-loot-bags",
       _ui_bigPortals: "big-portals",
+      _ui_suppressPlayerHit: "hitless",
+      _ui_autoReconnectOnNexus: "auto-recon",
       endgameOverlay: "endgame-callouts",
       aoeDangerOverlay: "aoe-danger",
       socketHotkeyActive: "socket",
@@ -5165,7 +5159,7 @@ export default function App() {
         id: `cmd-${cmd}`,
         label: `Run ${cmd}`,
         category: "Command",
-        run: () => { invoke("send_proxy_command", { command: cmd }).catch(() => {}); },
+        run: () => { invoke("send_chat_command", { command: cmd }).catch(() => {}); },
       })),
       ...plugins.map((p) => ({
         id: `plug-${p.id}`,
@@ -5185,7 +5179,7 @@ export default function App() {
         id: `realm-${r.key}`,
         label: `Connect to ${r.realmName || r.serverIp}`,
         category: "RealmDeck",
-        run: () => { invoke("send_proxy_command", { command: `/goto ${r.serverIp}` }).catch(() => {}); },
+        run: () => { invoke("send_chat_command", { command: `/goto ${r.serverIp}` }).catch(() => {}); },
       })),
     ];
     const q = paletteQuery.trim().toLowerCase();

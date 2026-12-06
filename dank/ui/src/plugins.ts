@@ -64,7 +64,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
       { key: "autoAimShowTargetOverlay", label: "Target reticle", hint: "Draws a reticle and line on your current Auto-Aim target.", type: "boolean", default: true },
       { key: "autoAimMouseBoundingEnabled", label: "Mouse bounding", hint: "Only targets enemies within the configured radius of your mouse cursor.", type: "boolean", default: false, advanced: true },
       { key: "autoAimMouseBoundingRange", label: "Mouse bounding range", hint: "Maximum distance (in tiles) from your cursor to acquire a target.", type: "range", default: 8, min: 0.5, max: 25, step: 0.5, advanced: true },
-      { key: "autoAimRangeLeadBias", label: "Extra lock-on range", hint: "Extra tiles added past weapon range for target lock-on and lead tracking.", type: "range", default: 2, min: 0, max: 10, step: 0.5, advanced: true },
+      { key: "autoAimRangeLeadBias", label: "Extra lock-on range", hint: "Extra tiles added past weapon range for target lock-on and lead tracking.", type: "range", default: 2, min: 0, max: 20, step: 0.5, advanced: true },
     ],
   },
   {
@@ -295,7 +295,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     id: "speed-hack", name: "Speed / Slow", category: "Movement", enabled: true, implType: "dll",
     description: "Scale movement speed (>1.0x speedhack) or hold Shift to slow-walk for tight micro-dodging.",
     settings: [
-      { key: "speedHackMult", label: "Speed mult", hint: "Speed multiplier (1.0x-2.0x). Use Hold Shift to slow-walk. WARNING: >1.35x risks rubberbanding or DC.", type: "range", default: 1.0, min: 1.0, max: 2.0, step: 0.05 },
+      { key: "speedHackMult", label: "Speed mult", hint: "Movement speed multiplier (0.25x-2.0x). Hold Shift to slow-walk when enabled. WARNING: >1.35x risks rubberbanding or DC.", type: "range", default: 1.0, min: 0.25, max: 2.0, step: 0.05 },
       { key: "_ui_holdSlowWalkEnabled", label: "Shift slow-walk", hint: "Temporarily applies slow-walk multiplier while holding Shift in-app or in-game.", type: "boolean", default: false },
       { key: "_ui_holdSlowWalkMult", label: "Slow-walk mult", hint: "Speed multiplier applied while holding Shift.", type: "range", default: 0.6, min: 0.25, max: 1.0, step: 0.05, visibleWhen: { key: "_ui_holdSlowWalkEnabled", value: true } },
     ],
@@ -512,12 +512,12 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     ],
   },
   {
-    id: "packet-logger", name: "Packet Log", category: "Debug", enabled: true, implType: "proxy",
+    id: "packet-logger", name: "Packet Log", category: "Debug", enabled: false, implType: "proxy",
     description: "Log all packets and unknown packet IDs for R&D.",
     settings: [
       { key: "_ui_logServer", label: "Log server", hint: "Logs incoming S->C packet IDs and sizes.", type: "boolean", default: true },
-      { key: "_ui_logClient", label: "Log client", hint: "Logs outgoing C->S packet IDs and sizes.", type: "boolean", default: true },
-      { key: "_ui_packetDumpHex", label: "Dump decrypted hex & ASCII", hint: "Includes full decrypted payload hex/ASCII dumps (heavy I/O — enable only while inspecting packets).", type: "boolean", default: true },
+      { key: "_ui_logClient", label: "Log client", hint: "Logs outgoing C->S packet IDs and sizes.", type: "boolean", default: false },
+      { key: "_ui_packetDumpHex", label: "Dump decrypted hex & ASCII", hint: "Includes full decrypted payload hex/ASCII dumps (heavy I/O — enable only while inspecting packets).", type: "boolean", default: false },
       { key: "_ui_recordBehavior", label: "Record behavior corpus (JSONL)", hint: "Records schema-versioned (ctx, action, dt) JSONL events for offline profile distillation. Zero credentials logged.", type: "boolean", default: false },
     ],
   },

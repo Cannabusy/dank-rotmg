@@ -53,6 +53,11 @@ inline void SetGameWindow(HWND window)
     detail::g_cache.Invalidate();
 }
 
+inline HWND GetGameWindow()
+{
+    return detail::g_gameWindow.load(std::memory_order_relaxed);
+}
+
 inline bool GameHasFocus()
 {
     return detail::g_cache.Get(GetTickCount64(), kFocusCacheMs, detail::SampleNow);

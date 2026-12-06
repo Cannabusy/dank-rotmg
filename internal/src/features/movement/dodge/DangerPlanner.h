@@ -44,8 +44,22 @@ bool IsEnabled();
 void SetExternalGoal(float worldX, float worldY);
 void ClearExternalGoal();
 bool HasExternalGoal();
-// Returns false when no goal is active.
+// Arbitrated goal query (priority order: WalkGoal > FollowPlayer > LootGoal >
+// ExtGoal / EnemyLock). Returns false when no goal is active.
 bool GetExternalGoal(float& outX, float& outY);
+
+// True when a WalkGoal, FollowPlayer, or LootGoal currently outranks EnemyLock.
+bool HasPriorityGoalAboveLock();
+
+// True when any auto-dodge engine is enabled AND not gated by a safe zone.
+bool IsDodgeSteeringActive();
+
+// Bag-looter dedicated goal slot (lower priority than WalkGoal / FollowPlayer,
+// higher priority than EnemyLock so combat orbit doesn't pull off loot).
+void SetLootGoal(float worldX, float worldY);
+void ClearLootGoal();
+bool HasLootGoal();
+bool GetLootGoal(float& outX, float& outY);
 
 // Walk-to-spot goal (Shift+Click on empty ground, TestTAB). A persistent world
 // point UDodge pathfinds to while still micro-dodging on the way. Separate from

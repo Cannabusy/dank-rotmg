@@ -327,9 +327,10 @@ fn class_name_from_type(obj_type: i32) -> String {
         0x0325 => "Sorcerer",
         0x0326 => "Ninja",
         0x0311 => "Samurai",
-        0x0332 => "Bard",
-        0x0333 => "Summoner",
-        0x0335 => "Kensei",
+        0x031c => "Bard",
+        0x0331 => "Summoner",
+        0x0332 => "Kensei",
+        0x0333 => "Druid",
         _ => "Hero",
     }
     .to_string()

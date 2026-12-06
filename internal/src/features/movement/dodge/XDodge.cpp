@@ -1709,6 +1709,7 @@ void Tick(void* player, float px, float py, float dt)
         // gentle pull. No radial/tangential constraint.
         float lockEx = 0.f, lockEy = 0.f, lockR = 0.f, lockWpn = 0.f;
         const bool lockRing = !surviving && hasGoal
+            && !DangerPlanner::HasPriorityGoalAboveLock()
             && DangerPlanner::GetLockTarget(lockEx, lockEy, lockR, lockWpn)
             && lockR > 0.5f;
         int  stGX = pGX, stGY = pGY;
@@ -1819,6 +1820,7 @@ void Tick(void* player, float px, float py, float dt)
             // repositioning) is untouched.
             if (g_havePlan && g_ccdEnabled.load(std::memory_order_relaxed)
                 && (g_planTier == PlanTier::BFS || g_planTier == PlanTier::Fallback)
+                && (!hasGoal || imminent || parked)
                 && !CcdStepUnsafe(px, py, px, py, projs)) {
                 g_havePlan = false;       // staying is exactly safe → don't twitch
                 g_planTier = PlanTier::None;

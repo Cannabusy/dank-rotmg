@@ -81,6 +81,9 @@ pub struct ThreatSnapshot {
     pub ground_t_hit_ms: f32,
     pub threats: Vec<ThreatEntry>,
     pub truncated: bool,
+    pub live_hp: Option<i32>,
+    pub live_max_hp: Option<i32>,
+    pub live_def: Option<i32>,
     pub received_at: Instant,
 }
 
@@ -150,6 +153,9 @@ pub fn decode_threats(payload: &str) -> Option<ThreatSnapshot> {
         ground_t_hit_ms: ground_t,
         threats,
         truncated: segs[3] == "1",
+        live_hp: None,
+        live_max_hp: None,
+        live_def: None,
         received_at: Instant::now(),
     })
 }
@@ -234,7 +240,9 @@ impl BridgeHandle {
             || key == "walkTargetY"
             || key == "walkTargetActive"
         {
-            crate::dlog!("[bridge] >> {}", json);
+            if crate::packet_parser::PACKET_LOGGER_ACTIVE.load(Ordering::Relaxed) {
+                crate::dlog!("[bridge] >> {}", json);
+            }
         } else {
             eprintln!("[bridge] >> {}", json);
             crate::dlog!("[bridge] >> {}", json);
@@ -475,7 +483,9 @@ fn accept_one_blocking(app: &AppHandle, handle: &BridgeHandle) -> io::Result<()>
                 let state = app.state::<crate::AppState>();
                 let mut s = state.inner.lock().unwrap();
                 s.dll_connected = true;
+                crate::packet_parser::DLL_INJECT_SKIP.store(true, Ordering::Relaxed);
                 s.unresolved_classes.clear();
+                crate::sync_packet_feed_atomics(&s);
                 s.last_sent_features.clone()
             };
 
@@ -554,26 +564,45 @@ fn accept_one_blocking(app: &AppHandle, handle: &BridgeHandle) -> io::Result<()>
             }
             "threats" => {
                 if let Some(payload) = msg.get("threats").and_then(|v| v.as_str()) {
-                    if let Some(snap) = decode_threats(payload) {
+                    if let Some(mut snap) = decode_threats(payload) {
+                        snap.live_hp = msg.get("hp").and_then(|v| v.as_i64()).map(|v| v as i32);
+                        snap.live_max_hp = msg.get("maxHp").and_then(|v| v.as_i64()).map(|v| v as i32);
+                        snap.live_def = msg.get("def").and_then(|v| v.as_i64()).map(|v| v as i32);
                         let state = app.state::<crate::AppState>();
                         let mut s = state.inner.lock().unwrap();
                         if s.proxy_plugin_config.auto_nexus_enabled
-                            && s.proxy_plugin_config.auto_nexus_proj_predict
+                            && !crate::proxy::is_escaping()
                         {
                             if let Some(ref p) = s.proxy_player {
-                                if p.alive && p.max_hp > 0 && !matches!(
-                                    p.map_name.as_str(),
-                                    "Nexus" | "Vault" | "Guild Hall" | "Pet Yard" | "Daily Quest Room" | "Cloth Bazaar"
-                                ) {
-                                    let horizon = s.proxy_plugin_config.auto_nexus_pred_time_ms as f32;
-                                    let incoming = crate::proxy::compute_predicted_damage(p, &snap, horizon);
-                                    let thresh = (p.max_hp as f32)
+                                let eff_max_hp = snap.live_max_hp.filter(|&m| m > 0).map(|m| p.max_hp.max(m)).unwrap_or(p.max_hp);
+                                let eff_hp = snap.live_hp.filter(|&h| h >= 0).map(|h| p.hp.min(h)).unwrap_or(p.hp);
+                                if p.alive && eff_max_hp > 0 && !crate::packet_parser::is_safe_zone_map(&p.map_name) {
+                                    let thresh = (eff_max_hp as f32)
                                         * (s.proxy_plugin_config.auto_nexus_hp_pct as f32 / 100.0);
-                                    if incoming > 0 && ((p.hp - incoming) as f32) <= thresh {
+                                    let mut eff_player = p.clone();
+                                    eff_player.hp = eff_hp;
+                                    eff_player.max_hp = eff_max_hp;
+                                    if let Some(ldef) = snap.live_def.filter(|&d| d >= 0) {
+                                        eff_player.def = ldef;
+                                    }
+                                    let incoming = if s.proxy_plugin_config.auto_nexus_proj_predict {
+                                        let rtt_ms = crate::proxy::last_rtt_ms_opt().unwrap_or(60) as f32;
+                                        let horizon = (s.proxy_plugin_config.auto_nexus_pred_time_ms as f32).max(rtt_ms + 160.0);
+                                        crate::proxy::compute_predicted_damage_with_guard(
+                                            &eff_player,
+                                            &snap,
+                                            horizon,
+                                            s.proxy_plugin_config.auto_nexus_burst_guard,
+                                        )
+                                    } else {
+                                        0
+                                    };
+                                    if (eff_hp as f32) <= thresh || ((eff_hp - incoming) as f32) <= thresh {
                                         crate::dlog!(
-                                            "[auto-nexus] INSTANT threat-bus escape hp={}/{} incoming={} pred={} thresh={:.0}",
-                                            p.hp, p.max_hp, incoming, p.hp - incoming, thresh
+                                            "[auto-nexus] INSTANT threat-bus escape hp={}/{} (proxy={}) incoming={} pred={} thresh={:.0} trunc={}",
+                                            eff_hp, eff_max_hp, p.hp, incoming, eff_hp - incoming, thresh, snap.truncated
                                         );
+                                        crate::proxy::set_connection_phase(crate::proxy::ConnectionPhase::Escaping);
                                         s.escape_notify.notify_one();
                                     }
                                 }
@@ -674,6 +703,8 @@ fn accept_one_blocking(app: &AppHandle, handle: &BridgeHandle) -> io::Result<()>
     };
 
     // Cleanup.
+    crate::packet_parser::PKT_FEED_SHOT.store(false, Ordering::Relaxed);
+    crate::packet_parser::PKT_FEED_AOE.store(false, Ordering::Relaxed);
     hb_alive.store(false, Ordering::Relaxed);
     handle.clear_sender();
     drop(writer);

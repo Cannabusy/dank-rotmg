@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 
 // ENEMY STANDOFF — "never walk near enemies, right on top of them, or in front of
 // them to get shotgunned."
@@ -33,7 +35,14 @@ enum class Mode : unsigned char { Off = 0, Auto = 1 };
 
 inline Mode ModeFromText(const char* text)
 {
-    return (text && text[0] == 'o' && text[1] == 'f') ? Mode::Off : Mode::Auto;
+    if (!text || !*text) return Mode::Off;
+    if (((text[0] == 'o' || text[0] == 'O') && (text[1] == 'f' || text[1] == 'F'))
+        || std::strcmp(text, "false") == 0)
+        return Mode::Off;
+    char* end = nullptr;
+    const double v = std::strtod(text, &end);
+    if (end != text && v <= 0.0) return Mode::Off;
+    return Mode::Auto;
 }
 inline const char* ModeName(Mode m) { return m == Mode::Off ? "off" : "auto"; }
 

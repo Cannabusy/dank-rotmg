@@ -17,6 +17,7 @@ struct Entry {
     float   x, y;
     int32_t hp, maxHp;
     float   vx, vy;          // tiles/ms; 0 until first velocity sample
+    float   velConfidence;   // [0.15..1.0] stability score — drops on reversals/teleports
     bool    isInvulnerable;  // XML <Invincible/> flag or Invincible/Invulnerable condition
     bool    isStasis;        // Stasis condition (bit 21)
     bool    hasHealthBar;    // false for walls/destructibles (noHealthBar)

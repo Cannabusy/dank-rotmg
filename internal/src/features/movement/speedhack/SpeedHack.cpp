@@ -4,6 +4,7 @@
 #include "Il2CppResolver.h"
 #include "Il2CppHook.h"
 #include "MemRead.h"
+#include "core/runtime/InputFocus.h"
 #include "detours/detours.h"
 
 #include <atomic>
@@ -18,6 +19,8 @@ using TimeIcallFn = float (*)();
 using DoubleTimeIcallFn = double (*)();
 
 static std::atomic<float> s_multiplier{ 1.0f };
+static std::atomic<bool>  s_holdSlowWalkEnabled{ false };
+static std::atomic<float> s_holdSlowWalkMult{ 0.6f };
 static bool s_installed = false;
 static bool s_resolved = false;
 
@@ -532,16 +535,36 @@ void Uninstall()
 
 void SetMultiplier(float mult)
 {
-    if (!std::isfinite(mult) || mult <= 1.0f)
-        mult = 1.0f;
-    else if (mult > 2.0f)
-        mult = 2.0f;
+    if (!std::isfinite(mult)) mult = 1.0f;
+    if (mult < 0.25f)         mult = 0.25f;
+    else if (mult > 2.0f)     mult = 2.0f;
     s_multiplier.store(mult, std::memory_order_relaxed);
 }
 
 float GetMultiplier()
 {
     return s_multiplier.load(std::memory_order_relaxed);
+}
+
+void SetHoldSlowWalkEnabled(bool on)
+{
+    s_holdSlowWalkEnabled.store(on, std::memory_order_relaxed);
+}
+
+void SetHoldSlowWalkMult(float mult)
+{
+    if (!std::isfinite(mult)) mult = 0.6f;
+    if (mult < 0.25f)         mult = 0.25f;
+    else if (mult > 1.0f)     mult = 1.0f;
+    s_holdSlowWalkMult.store(mult, std::memory_order_relaxed);
+}
+
+float GetMoveScale()
+{
+    if (s_holdSlowWalkEnabled.load(std::memory_order_relaxed) && InputFocus::KeyDown(VK_SHIFT))
+        return s_holdSlowWalkMult.load(std::memory_order_relaxed);
+    const float m = s_multiplier.load(std::memory_order_relaxed);
+    return (m < 1.0f) ? m : 1.0f;
 }
 
 bool IsActive()
