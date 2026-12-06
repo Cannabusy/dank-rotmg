@@ -5037,6 +5037,7 @@ export default function App() {
 
   const [launchPromptOpen, setLaunchPromptOpen] = useState(false);
   const [exitPromptOpen, setExitPromptOpen] = useState(false);
+  const updateSkippedRef = useRef(false);
   const [splashState, setSplashState] = useState<{
     open: boolean;
     message: string;
@@ -5056,23 +5057,26 @@ export default function App() {
           assetName?: string | null;
           error?: string | null;
         }>("check_app_update");
-        if (cancelled) return;
+        if (cancelled || updateSkippedRef.current) return;
         if (res.updateAvailable && res.downloadUrl) {
           setSplashState({
             open: true,
             message: `Updating v${res.currentVersion} → v${res.latestVersion ?? "latest"}…`,
             detail: `Downloading ${res.assetName ?? "DankRealm.exe"} and restarting…`,
           });
-          await invoke("install_app_update", { downloadUrl: res.downloadUrl });
+          await invoke("install_app_update", {
+            downloadUrl: res.downloadUrl,
+            targetVersion: res.latestVersion ?? null,
+          });
           return;
         }
         setSplashState({
           open: true,
-          message: res.error ? "Offline / check skipped" : `Up to date (v${res.currentVersion})`,
+          message: res.error ? "Update skipped" : `Up to date (v${res.currentVersion})`,
           detail: res.error ?? "Launching DankRealm…",
         });
       } catch (e: any) {
-        if (!cancelled) {
+        if (!cancelled && !updateSkippedRef.current) {
           setSplashState({
             open: true,
             message: "Update failed — launching current build",
@@ -5480,7 +5484,11 @@ export default function App() {
           <button
             className="btn-ghost-dank btn-xs"
             style={{ marginTop: 8, opacity: 0.7 }}
-            onClick={() => setSplashState((s) => ({ ...s, open: false }))}
+            onClick={() => {
+              updateSkippedRef.current = true;
+              invoke("cancel_app_update").catch(() => {});
+              setSplashState((s) => ({ ...s, open: false }));
+            }}
           >
             Skip
           </button>

@@ -2123,10 +2123,15 @@ async fn check_app_update() -> app_updater::AppUpdateCheck {
 }
 
 #[tauri::command]
-async fn install_app_update(download_url: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || app_updater::download_and_restart(&download_url))
+async fn install_app_update(download_url: String, target_version: Option<String>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || app_updater::download_and_restart(&download_url, target_version.as_deref()))
         .await
         .map_err(|e| format!("Install task failed: {e}"))?
+}
+
+#[tauri::command]
+fn cancel_app_update() {
+    app_updater::request_cancel();
 }
 
 fn main() {
@@ -2279,6 +2284,7 @@ fn main() {
             get_app_version,
             check_app_update,
             install_app_update,
+            cancel_app_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DankRealm")
