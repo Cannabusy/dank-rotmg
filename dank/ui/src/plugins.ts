@@ -64,7 +64,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
       { key: "autoAimShowTargetOverlay", label: "Target reticle", hint: "Draws a reticle and line on your current Auto-Aim target.", type: "boolean", default: true },
       { key: "autoAimMouseBoundingEnabled", label: "Mouse bounding", hint: "Only targets enemies within the configured radius of your mouse cursor.", type: "boolean", default: false, advanced: true },
       { key: "autoAimMouseBoundingRange", label: "Mouse bounding range", hint: "Maximum distance (in tiles) from your cursor to acquire a target.", type: "range", default: 8, min: 0.5, max: 25, step: 0.5, advanced: true },
-      { key: "autoAimRangeLeadBias", label: "Extra lead range", hint: "Extra tiles added past weapon range when predicting moving targets.", type: "range", default: 1, min: 0, max: 5, step: 0.25, advanced: true },
+      { key: "autoAimRangeLeadBias", label: "Extra lock-on range", hint: "Extra tiles added past weapon range for target lock-on and lead tracking.", type: "range", default: 2, min: 0, max: 10, step: 0.5, advanced: true },
     ],
   },
   {

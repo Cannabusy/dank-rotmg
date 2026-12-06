@@ -96,12 +96,26 @@ static void UpdateVelocity(int32_t id, float ex, float ey, ULONGLONG now, void* 
         if (dt >= kServerTickMsMin && dt <= kServerTickMsMax)
             blend = 0.9f;
         if (e.t != 0) {
-            e.vx = e.vx * (1.f - blend) + ivx * blend;
-            e.vy = e.vy * (1.f - blend) + ivy * blend;
+            // If enemy sharply reversed direction, snap velocity instead of averaging opposite vectors.
+            if (ivx * e.vx + ivy * e.vy < 0.f) {
+                e.vx = ivx;
+                e.vy = ivy;
+            } else {
+                e.vx = e.vx * (1.f - blend) + ivx * blend;
+                e.vy = e.vy * (1.f - blend) + ivy * blend;
+            }
         } else {
             e.vx = ivx; e.vy = ivy;
         }
         e.t = now;
+    } else if (e.t != 0 && now > e.t && (now - e.t) > 120ULL) {
+        // Enemy stopped moving — decay velocity so we don't keep leading a stationary target.
+        e.vx *= 0.5f;
+        e.vy *= 0.5f;
+        if (e.vx * e.vx + e.vy * e.vy < 1e-10f) {
+            e.vx = 0.f;
+            e.vy = 0.f;
+        }
     }
 }
 

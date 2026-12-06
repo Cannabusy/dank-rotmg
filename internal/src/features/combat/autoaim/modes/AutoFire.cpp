@@ -158,12 +158,14 @@ public:
     float RangeTiles() const
     {
         const WeaponProfile weapon = AutoAim::GetWeaponProfile();   // copy: the render thread refreshes it
-        float r = TargetSelector::AutoAimSelectionRangeTiles(weapon, AutoAim::GetRangeLeadBias());
+        float r = weapon.isResolved
+            ? (weapon.rangeTiles + 0.5f)
+            : TargetSelector::AutoAimSelectionRangeTiles(weapon, AutoAim::GetRangeLeadBias());
         if (KillAura::IsEnabled()) {
             const float kaR = KillAura::GetEffectiveRangeTiles();
             if (kaR > r) r = kaR;
         }
-        return r + 0.35f;
+        return r;
     }
     bool Fire(float px, float py, float tx, float ty)
     {
@@ -186,13 +188,17 @@ public:
                 return true;
         }
 
-        // Throttle ShootWithAngle retries (~150ms if no projectile spawned yet)
-        // so we don't spam the client attack animation while on cooldown.
+        // If the previous pull didn't spawn a projectile, back off to 280ms
+        // so we don't keep triggering the client attack animation while idle/cooldown.
         static ULONGLONG s_lastPullMs = 0;
-        if (nowMs - s_lastPullMs < 150ULL)
+        static uint64_t  s_spawnAtLastPull = 0;
+        const bool spawnedSinceLastPull = (lastSpawn > s_spawnAtLastPull);
+        const ULONGLONG retryDelay = spawnedSinceLastPull ? 100ULL : 280ULL;
+        if (nowMs - s_lastPullMs < retryDelay)
             return true;
         if (!ShootRuntime::CallShootWithAngle(m_local, AutoAim::ShotAngleTo(px, py, tx, ty))) return false;
         s_lastPullMs = nowMs;
+        s_spawnAtLastPull = lastSpawn;
         s_scriptPulls.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
@@ -223,9 +229,27 @@ static void DiagScriptState(AutoFireDecision::Block block)
 
 static void GameThreadTickBody()
 {
-    if (FeatureState::GetInSafeZone()) return;
+    static bool s_wasFiring = false;
+    if (FeatureState::GetInSafeZone()) {
+        if (s_wasFiring) {
+            s_wasFiring = false;
+            if (InputFocus::GameHasFocus() && !InputFocus::KeyDown(VK_LBUTTON)) {
+                if (HWND hwnd = GetForegroundWindow())
+                    PostMessageW(hwnd, WM_LBUTTONUP, 0, 0);
+            }
+        }
+        return;
+    }
     LiveWorld world;
     const AutoFireDecision::Block block = AutoFireDecision::ScriptStep(s_mapWatch, world, GetTickCount64());
+    const bool nowFiring = (block == AutoFireDecision::Block::None);
+    if (s_wasFiring && !nowFiring) {
+        if (InputFocus::GameHasFocus() && !InputFocus::KeyDown(VK_LBUTTON)) {
+            if (HWND hwnd = GetForegroundWindow())
+                PostMessageW(hwnd, WM_LBUTTONUP, 0, 0);
+        }
+    }
+    s_wasFiring = nowFiring;
     s_diagScriptBlock.store(static_cast<uint8_t>(block), std::memory_order_relaxed);
     DiagScriptState(block);
 }
