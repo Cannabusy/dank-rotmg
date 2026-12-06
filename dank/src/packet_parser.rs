@@ -365,7 +365,18 @@ pub struct ProxyPluginConfig {
     pub auto_loot_enabled: bool,
     pub big_loot_bags: bool,
     pub bag_scale: i32,
-    pub bag_scale_filter: i32, // 0=All, 1=Soulbound+, 2=Rare(Blue/Red/White/Gold/Orange), 3=White&Red
+    pub bag_scale_filter: i32, // Legacy fallback
+    pub bag_scale_brown: bool,
+    pub bag_scale_pink: bool,
+    pub bag_scale_purple: bool,
+    pub bag_scale_egg: bool,
+    pub bag_scale_cyan: bool,
+    pub bag_scale_blue: bool,
+    pub bag_scale_gold: bool,
+    pub bag_scale_orange: bool,
+    pub bag_scale_white: bool,
+    pub bag_scale_red: bool,
+    pub bag_scale_items: Vec<String>,
     pub public_delay: bool,
     pub loot_hp_pots: bool,
     pub loot_mp_pots: bool,
@@ -379,6 +390,15 @@ pub struct ProxyPluginConfig {
     pub loot_eggs: bool,
     pub big_portals: bool,
     pub portal_scale: i32,
+    pub portal_scale_dungeons: bool,
+    pub portal_scale_realms: bool,
+    pub portal_scale_nexus: bool,
+    pub portal_scale_vault: bool,
+    pub portal_scale_guild_hall: bool,
+    pub portal_scale_pet_yard: bool,
+    pub portal_scale_bazaar: bool,
+    pub portal_scale_daily_quest: bool,
+    pub portal_scale_special: bool,
     pub min_weapon_tier: i32,
     pub min_ability_tier: i32,
     pub min_armor_tier: i32,
@@ -486,6 +506,17 @@ impl Default for ProxyPluginConfig {
             big_loot_bags: false,
             bag_scale: 175,
             bag_scale_filter: 0,
+            bag_scale_brown: true,
+            bag_scale_pink: true,
+            bag_scale_purple: true,
+            bag_scale_egg: true,
+            bag_scale_cyan: true,
+            bag_scale_blue: true,
+            bag_scale_gold: true,
+            bag_scale_orange: true,
+            bag_scale_white: true,
+            bag_scale_red: true,
+            bag_scale_items: Vec::new(),
             public_delay: false,
             loot_hp_pots: true,
             loot_mp_pots: false,
@@ -498,7 +529,16 @@ impl Default for ProxyPluginConfig {
             loot_marks: false,
             loot_eggs: false,
             big_portals: false,
-            portal_scale: 200,
+            portal_scale: 125,
+            portal_scale_dungeons: true,
+            portal_scale_realms: true,
+            portal_scale_nexus: true,
+            portal_scale_vault: true,
+            portal_scale_guild_hall: true,
+            portal_scale_pet_yard: true,
+            portal_scale_bazaar: true,
+            portal_scale_daily_quest: true,
+            portal_scale_special: true,
             min_weapon_tier: 14,
             min_ability_tier: 7,
             min_armor_tier: 14,
@@ -1848,14 +1888,30 @@ impl ProxySession {
             let ent_opt = self.entities.get(&obj_id);
             let resolved_obj_type = obj_type.or_else(|| ent_opt.map(|e| e.object_type));
             if self.plugin_config.big_loot_bags {
-                if resolved_obj_type.map(|t| should_scale_bag(t, self.plugin_config.bag_scale_filter)).unwrap_or(false) {
-                    modified |= upsert_int_stat(&mut stats, STAT_SIZE, self.plugin_config.bag_scale.clamp(50, 300));
+                if let Some(t) = resolved_obj_type {
+                    let mut slots = ent_opt.map(|e| e.bag_slots).unwrap_or([-1; 8]);
+                    for (sid, ival, _, _) in &stats {
+                        if *sid >= STAT_INV0 && *sid <= STAT_INV0 + 7 {
+                            slots[(*sid - STAT_INV0) as usize] = *ival;
+                        }
+                    }
+                    if should_scale_bag_cfg(t, &slots, &self.plugin_config) {
+                        modified |= upsert_int_stat(&mut stats, STAT_SIZE, self.plugin_config.bag_scale.clamp(50, 300));
+                    }
                 }
             }
             if self.plugin_config.big_portals {
-                let is_portal = ent_opt.map(|e| e.is_portal).unwrap_or(false)
-                    || stats.iter().any(|(id, _, s, _)| *id == STAT_NAME && s.contains("Portal"));
-                if is_portal {
+                let portal_name = stats
+                    .iter()
+                    .find(|(id, _, _, _)| *id == STAT_NAME)
+                    .map(|(_, _, s, _)| s.as_str())
+                    .or_else(|| ent_opt.map(|e| e.name.as_str()))
+                    .unwrap_or("");
+                let is_non_portal = resolved_obj_type.is_some_and(is_bag_type)
+                    || ent_opt.is_some_and(|e| e.is_player || e.is_pet || e.max_hp > 0);
+                let is_portal = !is_non_portal
+                    && (ent_opt.is_some_and(|e| e.is_portal) || is_portal_name(portal_name));
+                if is_portal && should_scale_portal(portal_name, &self.plugin_config) {
                     modified |= upsert_int_stat(&mut stats, STAT_SIZE, self.plugin_config.portal_scale.clamp(100, 350));
                 }
             }
@@ -2253,7 +2309,7 @@ impl ProxySession {
                         STAT_EFFECTS2 => ent.effects2 = *ival as u32,
                         STAT_SIZE => ent.base_size = *ival,
                         STAT_NAME => {
-                            if sval.contains("Portal") {
+                            if is_portal_name(sval) {
                                 ent.is_portal = true;
                             }
                             ent.name = sval.clone();
@@ -2285,7 +2341,10 @@ impl ProxySession {
                         }
                     }
                 }
-                if should_scale_bag(ent.object_type, 2) {
+                if ent.is_portal && (ent.is_player || ent.is_pet || ent.max_hp > 0 || is_bag_type(ent.object_type)) {
+                    ent.is_portal = false;
+                }
+                if is_rare_bag_type(ent.object_type) {
                     let is_white_or_red = matches!(ent.object_type, 0x50c | 0x510 | 0x6ac | 0x6c0);
                     let bag_label = match ent.object_type {
                         0x50c | 0x510 => "White Bag",
@@ -3886,22 +3945,121 @@ fn is_public_bag_type(obj_type: u16) -> bool {
     matches!(obj_type, 1280 | 1281 | 1286 | 1709 | 1710 | 7390 | 8239)
 }
 
-fn should_scale_bag(obj_type: u16, filter: i32) -> bool {
+fn is_rare_bag_type(obj_type: u16) -> bool {
+    matches!(
+        obj_type,
+        0x50b | 0x6be
+        | 0x50c | 0x510
+        | 0x50e | 0x6bc
+        | 0x50f | 0x6bf
+        | 0x6ac | 0x6c0
+    )
+}
+
+fn bag_type_enabled(obj_type: u16, cfg: &ProxyPluginConfig) -> bool {
+    match obj_type {
+        1280 | 1281 | 1710 | 7390 | 8239 | 43144 => cfg.bag_scale_brown, // Brown / Public
+        1286 | 1709 => cfg.bag_scale_pink,                                // Pink
+        1283 | 1722 => cfg.bag_scale_purple,                              // Purple (Soulbound)
+        1287 | 1288 | 1723 => cfg.bag_scale_egg,                          // Egg / Boosted Egg
+        1289 | 1725 => cfg.bag_scale_cyan,                                // Cyan
+        0x50b | 0x6be => cfg.bag_scale_blue,                              // Blue (Dark Blue)
+        0x50e | 0x6bc => cfg.bag_scale_gold,                              // Gold
+        0x50f | 0x6bf => cfg.bag_scale_orange,                            // Orange (ST)
+        0x50c | 0x510 => cfg.bag_scale_white,                             // White
+        0x6ac | 0x6c0 => cfg.bag_scale_red,                               // Red
+        _ => false,
+    }
+}
+
+fn should_scale_bag_cfg(obj_type: u16, bag_slots: &[i32; 8], cfg: &ProxyPluginConfig) -> bool {
     if !is_bag_type(obj_type) {
         return false;
     }
-    match filter {
-        1 => !is_public_bag_type(obj_type), // Soulbound+ (Purple, Egg, Cyan, Blue, White, Gold, Orange, Red, Soulbound)
-        2 => matches!(
-            obj_type,
-            0x50b | 0x6be // Blue (DarkBlue)
-            | 0x50c | 0x510 // White
-            | 0x50e | 0x6bc // Gold
-            | 0x50f | 0x6bf // Orange
-            | 0x6ac | 0x6c0 // Red
-        ),
-        3 => matches!(obj_type, 0x50c | 0x510 | 0x6ac | 0x6c0), // White & Red only
-        _ => true, // All Bags
+    if !cfg.bag_scale_items.is_empty() {
+        for &item_id in bag_slots {
+            if item_id > 0 {
+                let name = item_catalog().get(&item_id).map(|(n, _)| n.as_str());
+                if item_matches_list(item_id, name, &cfg.bag_scale_items) {
+                    return true;
+                }
+            }
+        }
+    }
+    bag_type_enabled(obj_type, cfg)
+}
+
+#[derive(Clone, Copy)]
+enum PortalKind {
+    Dungeon,
+    Realm,
+    Nexus,
+    Vault,
+    GuildHall,
+    PetYard,
+    Bazaar,
+    DailyQuest,
+    Special,
+}
+
+fn is_portal_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.contains("portal")
+        || matches!(
+            lower.as_str(),
+            "vault"
+                | "guild hall"
+                | "pet yard"
+                | "cloth bazaar"
+                | "bazaar"
+                | "daily quest room"
+                | "daily login room"
+                | "nexus"
+                | "wine cellar"
+                | "arena"
+                | "tutorial"
+                | "training"
+        )
+}
+
+fn classify_portal_name(name: &str) -> PortalKind {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.contains("vault") {
+        PortalKind::Vault
+    } else if lower.contains("guild hall") {
+        PortalKind::GuildHall
+    } else if lower.contains("pet yard") {
+        PortalKind::PetYard
+    } else if lower.contains("bazaar") {
+        PortalKind::Bazaar
+    } else if lower.contains("daily quest") || lower.contains("daily login") || lower.contains("tinkerer") {
+        PortalKind::DailyQuest
+    } else if lower.contains("nexusportal.") || (lower.contains('(') && lower.contains("/85)")) || lower.contains("realm of the mad god") || lower == "realm portal" {
+        PortalKind::Realm
+    } else if lower == "nexus" || lower == "nexus portal" {
+        PortalKind::Nexus
+    } else if lower.contains("arena") || lower.contains("tutorial") || lower.contains("testing") || lower.contains("training") {
+        PortalKind::Special
+    } else {
+        PortalKind::Dungeon
+    }
+}
+
+fn should_scale_portal(name: &str, cfg: &ProxyPluginConfig) -> bool {
+    match classify_portal_name(name) {
+        PortalKind::Dungeon => cfg.portal_scale_dungeons,
+        PortalKind::Realm => cfg.portal_scale_realms,
+        PortalKind::Nexus => cfg.portal_scale_nexus,
+        PortalKind::Vault => cfg.portal_scale_vault,
+        PortalKind::GuildHall => cfg.portal_scale_guild_hall,
+        PortalKind::PetYard => cfg.portal_scale_pet_yard,
+        PortalKind::Bazaar => cfg.portal_scale_bazaar,
+        PortalKind::DailyQuest => cfg.portal_scale_daily_quest,
+        PortalKind::Special => cfg.portal_scale_special,
     }
 }
 

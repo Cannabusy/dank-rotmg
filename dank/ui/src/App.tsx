@@ -4342,8 +4342,12 @@ function syncPluginToBackend(plugin: PluginDef, vals: Record<string, any>) {
   if (plugin.id === "big-loot-bags") {
     sendProxySetting("_ui_bigLootBags", on);
     if (on) {
-      sendProxySetting("_ui_bagScale", Number(v("_ui_bagScale", 175)));
-      sendProxySetting("_ui_bagScaleFilter", v("_ui_bagScaleFilter", "0"));
+      for (const s of plugin.settings) {
+        if (s.key.startsWith("_ui_")) {
+          const sv = v(s.key, s.default);
+          if (sv !== undefined) sendProxySetting(s.key, sv);
+        }
+      }
     }
     return;
   }
@@ -4381,7 +4385,12 @@ function syncPluginToBackend(plugin: PluginDef, vals: Record<string, any>) {
   if (plugin.id === "portal-tools") {
     sendProxySetting("_ui_bigPortals", on && !!v("_ui_bigPortals", true));
     if (on) {
-      sendProxySetting("_ui_portalScale", Number(v("_ui_portalScale", 200)));
+      for (const s of plugin.settings) {
+        if (s.key.startsWith("_ui_") && s.key !== "_ui_bigPortals") {
+          const sv = v(s.key, s.default);
+          if (sv !== undefined) sendProxySetting(s.key, sv);
+        }
+      }
     }
     return;
   }

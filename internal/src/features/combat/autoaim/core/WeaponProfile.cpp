@@ -113,7 +113,7 @@ void OnProjectileSpawn(void* projProps, void* localPlayer)
     const uint64_t prevMs = s_lastSpawnMs.exchange(nowMs, std::memory_order_relaxed);
     if (prevMs > 0 && nowMs > prevMs) {
         const uint64_t dt = nowMs - prevMs;
-        if (dt >= 60ULL && dt <= 600ULL) {
+        if (dt >= 60ULL && dt <= 1600ULL) {
             const float dtF = static_cast<float>(dt);
             const float cur = s_estPeriodMs.load(std::memory_order_relaxed);
             const float next = (cur > 0.f) ? (cur * 0.7f + dtF * 0.3f) : dtF;
@@ -121,12 +121,16 @@ void OnProjectileSpawn(void* projProps, void* localPlayer)
         }
     }
 
-    // Read projId immediately while the pointer is hot.
+    // Read projId immediately while the pointer is hot; reset learned period on weapon switch.
+    const int32_t prevProjId = s_profile.projId;
     __try {
         s_profile.projId = *reinterpret_cast<int32_t*>(
             reinterpret_cast<uint8_t*>(projProps) + RuntimeOffsets::PP_ProjId);  // raw-access-ok: hot-loop __try field sweep, per-field fallback would defeat the shared-SEH abort (plan 16)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         s_profile.projId = 0;
+    }
+    if (prevProjId != 0 && s_profile.projId != 0 && prevProjId != s_profile.projId) {
+        s_estPeriodMs.store(0.f, std::memory_order_relaxed);
     }
 
     // Calibrate immediately — projProps is a managed IL2CPP object that may be

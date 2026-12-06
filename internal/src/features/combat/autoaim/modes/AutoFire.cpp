@@ -22,7 +22,9 @@
 #include <imgui/imgui.h>
 
 #include <Windows.h>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -165,11 +167,28 @@ public:
         }
         return v;
     }
+    static float ReadDexCooldownMs(void* local, bool berserk, bool dazed)
+    {
+        float dex = 30.f;
+        if (local && RuntimeOffsets::PlayerDex != 0) {
+            __try {
+                const float raw = *reinterpret_cast<const float*>(
+                    reinterpret_cast<const uint8_t*>(local) + RuntimeOffsets::PlayerDex);
+                if (std::isfinite(raw) && raw >= 0.f && raw <= 250.f) dex = raw;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+        float aps = 1.5f + 6.5f * (dex / 75.f);
+        if (berserk) aps *= 1.25f;
+        if (dazed)   aps *= 0.5f;
+        if (aps < 0.25f) aps = 0.25f;
+        return 1000.f / aps;
+    }
+
     float RangeTiles() const
     {
         const WeaponProfile weapon = AutoAim::GetWeaponProfile();   // copy: the render thread refreshes it
         float r = weapon.isResolved
-            ? (weapon.rangeTiles + 0.15f)
+            ? (weapon.rangeTiles + 0.35f)
             : std::min(TargetSelector::AutoAimSelectionRangeTiles(weapon, AutoAim::GetRangeLeadBias()), 9.5f);
         if (KillAura::IsEnabled()) {
             const float kaR = KillAura::GetEffectiveRangeTiles();
@@ -181,6 +200,7 @@ public:
     {
         uint64_t conds = 0;
         bool dazed = false;
+        bool berserk = false;
         if (Game::Character(m_local).Conditions(conds)) {
             using CE = RuntimeOffsets::ConditionEffects;
             if (RuntimeOffsets::HasCondition(conds, CE::Stunned) ||
@@ -188,47 +208,65 @@ public:
                 RuntimeOffsets::HasCondition(conds, CE::Stasis) ||
                 RuntimeOffsets::HasCondition(conds, CE::Petrified))
                 return false;
-            dazed = RuntimeOffsets::HasCondition(conds, CE::Dazed);
+            dazed   = RuntimeOffsets::HasCondition(conds, CE::Dazed);
+            berserk = RuntimeOffsets::HasCondition(conds, CE::Berserk);
         }
 
         const ULONGLONG nowMs = GetTickCount64();
         const uint64_t lastSpawn = WeaponCalibrator::GetLastSpawnMs();
         const float estPeriod = WeaponCalibrator::GetEstimatedPeriodMs();
-        const float dazedMul = dazed ? 2.0f : 1.0f;
-        if (lastSpawn > 0 && nowMs > lastSpawn) {
-            const ULONGLONG minWait = (estPeriod > 60.f)
-                ? static_cast<ULONGLONG>(std::ceil(estPeriod * dazedMul * 1.04f))
-                : static_cast<ULONGLONG>(180.f * dazedMul);
-            if (nowMs - lastSpawn < (minWait > 75ULL ? minWait : 75ULL))
-                return true;
-        }
+        const int32_t projId = AutoAim::GetWeaponProfile().projId;
 
-        // Track whether the previous ShootWithAngle call actually spawned a projectile.
-        // Calling ShootWithAngle while unable to fire starts a phantom client swing
-        // animation, so back off cleanly and do not hold a dry swing loop.
         static ULONGLONG s_lastPullMs = 0;
         static uint64_t  s_spawnAtLastPull = 0;
         static uint32_t  s_dryPulls = 0;
-        const bool spawnedSinceLastPull = (lastSpawn > s_spawnAtLastPull);
-        if (spawnedSinceLastPull) s_dryPulls = 0;
-        const ULONGLONG normalDelay = (estPeriod > 60.f)
-            ? std::max<ULONGLONG>(95ULL, static_cast<ULONGLONG>(estPeriod * dazedMul * 1.02f))
-            : static_cast<ULONGLONG>(180.f * dazedMul);
-        const ULONGLONG retryDelay = spawnedSinceLastPull
-            ? normalDelay
-            : (s_dryPulls >= 3 ? 1200ULL : (s_dryPulls >= 1 ? 700ULL : normalDelay));
-        if (nowMs - s_lastPullMs < retryDelay)
-            return s_dryPulls == 0;
+        static ULONGLONG s_dryExtraMs = 0;
+        static int32_t   s_lastProjId = 0;
+        static bool      s_lastBerserk = false;
+        static bool      s_lastDazed = false;
+
+        if (projId != 0 && s_lastProjId != 0 && projId != s_lastProjId) {
+            s_dryPulls = 0;
+            s_dryExtraMs = 0;
+            s_lastPullMs = 0;
+        }
+        s_lastProjId = projId;
+
+        if (lastSpawn > s_spawnAtLastPull) {
+            s_dryPulls = 0;
+            s_dryExtraMs = 0;
+        }
+
+        const float dexPeriodMs = ReadDexCooldownMs(m_local, berserk, dazed);
+        float basePeriodMs = dexPeriodMs + 15.f;
+        if (estPeriod > 60.f && lastSpawn > 0) {
+            const float oldMul = (s_lastBerserk ? 1.25f : 1.0f) * (s_lastDazed ? 0.5f : 1.0f);
+            const float newMul = (berserk ? 1.25f : 1.0f) * (dazed ? 0.5f : 1.0f);
+            const float adjustedEst = (oldMul > 0.f && newMul > 0.f && (berserk != s_lastBerserk || dazed != s_lastDazed))
+                ? (estPeriod * (oldMul / newMul))
+                : estPeriod;
+            basePeriodMs = (std::max)(adjustedEst, dexPeriodMs * 0.85f);
+        }
+
+        const ULONGLONG periodMs = (std::max<ULONGLONG>)(65ULL, static_cast<ULONGLONG>(std::ceil(basePeriodMs))) + s_dryExtraMs;
+        if (lastSpawn > 0 && nowMs > lastSpawn && (nowMs - lastSpawn) < periodMs)
+            return true;
+        if (s_lastPullMs > 0 && nowMs > s_lastPullMs && (nowMs - s_lastPullMs) < periodMs)
+            return s_dryPulls < 3;
+
         if (!ShootRuntime::CallShootWithAngle(m_local, AutoAim::ShotAngleTo(px, py, tx, ty))) return false;
         const uint64_t spawnAfter = WeaponCalibrator::GetLastSpawnMs();
         s_lastPullMs = nowMs;
         s_spawnAtLastPull = spawnAfter;
+        s_lastBerserk = berserk;
+        s_lastDazed = dazed;
         if (spawnAfter <= lastSpawn) {
             if (s_dryPulls < 10) ++s_dryPulls;
-            return s_dryPulls < 2;
-        } else {
-            s_dryPulls = 0;
+            s_dryExtraMs = (std::min<ULONGLONG>)(240ULL, s_dryExtraMs + 30ULL);
+            return s_dryPulls < 3;
         }
+        s_dryPulls = 0;
+        s_dryExtraMs = 0;
         s_scriptPulls.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
