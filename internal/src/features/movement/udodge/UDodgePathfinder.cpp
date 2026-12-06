@@ -1183,12 +1183,6 @@ void ComputeNav(const PlannerSnapshot& in, PlanResult& out)
             remaining = i;
         }
     }
-    out.navWptCount = wn;
-    out.navFound    = true;
-    out.navPartial  = !reached || !goalInWindow || remaining > 0;
-    out.navArrived  = false;
-    out.navGoalCell = NavCellWorld(center, target % kNS, target / kNS);
-
     // Use the same corner-aware follower as the live driver. The worker only
     // reads its snapshot; no game-object calls are made here.
     MapInput navInput{};
@@ -1206,6 +1200,16 @@ void ComputeNav(const PlannerSnapshot& in, PlanResult& out)
         navInput.env.squareY0 = squares.ty0;
         navInput.env.squareSide = squares.side;
     }
+    if (reached && goalInWindow && wn > 0 && wn < kMaxNavWpts &&
+        LenSq(Sub(out.navWpts[wn - 1], in.navGoal)) > 1e-4f &&
+        OccupancyPathClear(navInput, out.navWpts[wn - 1], in.navGoal)) {
+        out.navWpts[wn++] = in.navGoal;
+    }
+    out.navWptCount = wn;
+    out.navFound    = true;
+    out.navPartial  = !reached || !goalInWindow || remaining > 0;
+    out.navArrived  = false;
+    out.navGoalCell = NavCellWorld(center, target % kNS, target / kNS);
     float deviation = 0.f; bool nearEnd = false; bool connected = false;
     out.navStepTarget = Navigation::Follow(out.navWpts, wn, in.player,
         std::max(in.moveBudget, 1.f) * kUNavLookaheadBudgets, deviation, nearEnd, connected,

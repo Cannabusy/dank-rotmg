@@ -27,6 +27,9 @@ struct Result {
     Solver::TimedAdvice timed{};
     Vec2 walkGoal{};
     bool walkActive = false;
+    bool wasdActive = false;
+    int32_t lockId = 0;
+    bool ringApproach = false;
     bool groupActive = false;
     Vec2 groupPos{};
     int32_t groupBossId = 0;

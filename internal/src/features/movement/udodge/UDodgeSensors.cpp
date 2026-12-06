@@ -1293,6 +1293,12 @@ bool ReanchorMap(DangerMap& map, float playerX, float playerY, const Settings& s
         if (!p.canHitPlayer && p.attackerObjId == 0 && static_cast<int32_t>(p.ownerObjId) == 0) continue;
         if (!IsFinitePoint(p.x, p.y)) continue;
         const float elapsedMs = static_cast<float>(nowMs > p.spawnTick ? nowMs - p.spawnTick : 0u);
+        if (!p.laser && elapsedMs > 80.f &&
+            WorldTAB::IsTileBlocked(static_cast<int>(std::floor(p.x)),
+                                    static_cast<int>(std::floor(p.y)))) {
+            ProjectileTracking::RetireProjectile(p);
+            continue;
+        }
         if (!CouldReachThreatRegion(p, playerX, playerY, elapsedMs)) continue;
         if (++liveCount > map.laneCount) return false;   // spawned mid-tick
 

@@ -62,12 +62,11 @@ void Tick()
     }
 
     const bool nowActive  = moving && (len > kDirThreshold);
-    const bool wasActive  = s_active.exchange(nowActive, std::memory_order_acq_rel);
-
     if (nowActive && len > 0.f) {
         s_dirX.store(dx / len, std::memory_order_relaxed);
         s_dirY.store(dy / len, std::memory_order_relaxed);
     }
+    const bool wasActive  = s_active.exchange(nowActive, std::memory_order_acq_rel);
 
     // Edge: active -> idle. Planner polls this flag and forces a replan so
     // the next frame after release already moves toward a safe cell.

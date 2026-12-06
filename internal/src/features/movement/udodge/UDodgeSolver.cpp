@@ -793,7 +793,7 @@ void Solve(const MapInput& in, float moveBudgetTiles, const Goal& goal,
             // needs is never damped away. Safety stays authoritative.
             if (!engagementDirect && LenSq(prevDir) > 1e-6f) {
                 const float dp = Dot(dir, prevDir);
-                const bool hardReversal = dp < kURouteReverseDot;
+                const bool hardReversal = dp < kURouteReverseDot && state.dampStreak < (kUMaxDampTicks * 2);
                 const bool softToggle   = dp < 0.5f && state.dampStreak < kUMaxDampTicks;
                 if (hardReversal || softToggle) {
                     const Vec2 contTarget = Add(in.player, Mul(prevDir, b));
@@ -972,13 +972,13 @@ void Solve(const MapInput& in, float moveBudgetTiles, const Goal& goal,
         // left/right between near-equal cells. Only admitted (instSafe/tempSafe)
         // candidates reach here, so this never widens admission or holds a heading
         // into danger — an unsafe committed heading simply is not among the candidates.
-        if (best < 0 || s > bestScore + kSolveReflexHystEps) {
-            bestScore = s; best = i;                         // clearly better → take it
-        } else if (s > bestScore - kSolveReflexHystEps &&    // near-tie …
-                   LenSq(prevDir) > 1e-6f && best >= 0 &&
-                   Dot(sc.dir, prevDir) > Dot(cands[best].dir, prevDir)) {
-            best = i;                                         // … break toward the committed heading
-            // keep bestScore (the incumbent's) so a later clearly-better cand still wins
+        const float tieBias = LenSq(prevDir) > 1e-6f
+            ? kSolveReflexHystEps * std::max(0.f, Dot(sc.dir, prevDir))
+            : 0.f;
+        const float key = s + tieBias;
+        if (best < 0 || key > bestScore) {
+            bestScore = key;
+            best = i;
         }
     }
 
@@ -1239,8 +1239,11 @@ bool RevalidateAndSolve(const MapInput& in, float moveBudgetTiles, const Goal& g
     const auto decisionClear = [&]() -> bool {
         if (!committed.shouldMove) {
             if (Core::PointSafety(in, in.player) < kULatencyPad) return false;
+            if (goal.walkTo || Core::PendingZoneCost(in, in.player) > 0.f) return false;
+            if (goal.fromLock && LenSq(Sub(in.player, goal.lockPos)) > (goal.maxRange + 0.5f) * (goal.maxRange + 0.5f)) return false;
             if (!mapRebuilt) return true;
         } else {
+            if (LenSq(Sub(committed.target, in.player)) <= 1e-4f) return false;
             const bool enemyClear = committed.kind == SolveKind::Fallback
                 ? Core::EnemyEscapePathClear(in, in.player, committed.target)
                 : !Core::EnemyPathBlocked(in, in.player, committed.target);

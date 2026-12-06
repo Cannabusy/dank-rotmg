@@ -805,6 +805,8 @@ void SetEnabled(bool enabled)
         g_lockApproach = false;
         g_lockApproachGoalValid = false;
         g_lockApproachId = 0;
+        g_refusedFrames = 0;
+        g_refusedStreakFired = false;
         ClearNavAvoid();
         // Clear the AutoNexus last-resort signal (plan 77): udodge is no longer
         // handling anything, so it must not report itself as covering the player.
@@ -881,6 +883,8 @@ void OnEnter()
     g_lockApproach = false;
     g_lockApproachGoalValid = false;
     g_lockApproachId = 0;
+    g_refusedFrames = 0;
+    g_refusedStreakFired = false;
     ClearNavAvoid();
     g_trailCount = 0;
     for (Vec2& p : g_trail) p = {};
@@ -1002,7 +1006,8 @@ void Tick(void* player, float px, float py, float dt)
         : std::clamp(std::max(0.f, tilesPerSec) * kServerTickSec, 0.f, 3.0f);
     in.tickId = g_map.tickId;
     in.movementLocked = in.speed <= 0.f;
-    in.playerOnHazard = settings.safeWalk && Sensors::IsHazardAt(px, py);
+    in.playerOnHazard = settings.safeWalk &&
+        (!Sensors::CanOccupy(px, py, true) && Sensors::CanOccupy(px, py, false));
     in.settings = settings;
     in.env.canOccupy = &Sensors::CanOccupy;
     in.env.isHazard = &Sensors::IsHazardAt;
@@ -1638,7 +1643,7 @@ void Tick(void* player, float px, float py, float dt)
         }
         if (diagOn && pub == 0) ++DiagTiming::Game().publishDropped;
         if (pub) g_lastPubSeq = pub;
-        if (tickOk) s_lastPubTick = tick;
+        if (tickOk && pub != 0) s_lastPubTick = tick;
     }
 
     // Refresh the cached route when the worker isn't busy (non-blocking — keeps the
@@ -1660,7 +1665,10 @@ void Tick(void* player, float px, float py, float dt)
             <= maxOriginDrift * maxOriginDrift;
         const bool groupMatches = fresh.groupActive == goal.groupActive && fresh.groupBossId == groupBossId
             && (!goal.groupActive || LenSq(Sub(fresh.groupPos, goal.groupPos)) <= 0.0025f);
-        const bool acceptFresh = seqFresh && walkMatches && originFresh && groupMatches;
+        const bool steerMatches = fresh.wasdActive == wasdActive
+            && fresh.lockId == (goal.fromLock ? g_map.lockId : 0)
+            && fresh.ringApproach == ringApproach;
+        const bool acceptFresh = seqFresh && walkMatches && originFresh && groupMatches && steerMatches;
         if (diagOn) {
             DiagTiming::GameStats& gs = DiagTiming::Game();
             ++(acceptFresh ? gs.workerAccepted : gs.workerDiscarded);
@@ -1681,7 +1689,8 @@ void Tick(void* player, float px, float py, float dt)
             g_route = fresh.plan;
             g_timed = fresh.timed;
             g_timedSeq = fresh.plan.forSeq;
-            if (g_commitment.Accepts(fresh.commitmentRevision)) {
+            const bool closeOrigin = LenSq(Sub(fresh.snapshotPlayer, in.player)) <= 0.5f * 0.5f;
+            if (closeOrigin && g_commitment.Accepts(fresh.commitmentRevision)) {
                 g_solve = fresh.solve;
                 acceptedWalkSolve = walkActive;
                 acceptedWalkStep = fresh.solveGoal;
@@ -1689,7 +1698,7 @@ void Tick(void* player, float px, float py, float dt)
                 g_solveSeq = fresh.plan.forSeq;
             } else {
                 // Keep the route as a hint, but score a new immediate decision
-                // from the movement accepted since this worker snapshot.
+                // from the live player position and current commitment.
                 commitmentChanged = true;
             }
         } else {
@@ -1829,7 +1838,16 @@ void Tick(void* player, float px, float py, float dt)
                              << " (hits=" << s_fbN << ")");
         }
     }
-    if (navHandoff.solve || groupChanged) {
+    const bool wasdReleased = SteerInput::ConsumeReleaseEdge();
+    static bool s_prevWasdActive = false;
+    static Vec2 s_prevWasdDir{};
+    const bool steerChanged = wasdReleased
+        || (wasdActive != s_prevWasdActive)
+        || (wasdActive && (steer.dirX * s_prevWasdDir.x + steer.dirY * s_prevWasdDir.y) < 0.9f);
+    s_prevWasdActive = wasdActive;
+    s_prevWasdDir = wasdActive ? Vec2{ steer.dirX, steer.dirY } : Vec2{};
+
+    if (navHandoff.solve || groupChanged || steerChanged) {
         PhaseTimer _p(DiagTiming::Game().liveSolve);
         Solver::Solve(in, b, goal, routeForSolve, proposedState, g_solve, timedForSolve, &g_sharedTemporalCtx);
     }
@@ -1851,6 +1869,9 @@ void Tick(void* player, float px, float py, float dt)
             g_refusedFrames = 0;
             g_refusedStreakFired = false;   // a real granted step re-arms the trigger
         }
+    } else if (g_refusedFrames > 0 && (GetTickCount64() - g_lastRefusedMs) > 500ULL) {
+        g_refusedFrames = 0;
+        g_refusedStreakFired = false;
     }
     g_lastCmdValid = false;
 
@@ -1905,7 +1926,11 @@ void Tick(void* player, float px, float py, float dt)
     if (g_solve.shouldMove && enemyDriveClear && drivePathClear) {
         const Vec2 to = Sub(g_solve.target, in.player);
         const float d = Len(to);
-        const Vec2 dir = d > 1e-4f ? Mul(to, 1.f / d) : Vec2{};
+        if (d <= 1e-4f) {
+            g_solve.shouldMove = false;
+            g_solve.kind = Solver::SolveKind::Hold;
+        } else {
+        const Vec2 dir = Mul(to, 1.f / d);
         // Per-frame step, clamped to the player's speed. The game's MoveTo does
         // NOT clamp again (LKHPPBEGNOM::DGLCONCOIBO sets the position outright), so
         // in.speed must be the speed the game allows — Slowed and the square's
@@ -1962,6 +1987,7 @@ void Tick(void* player, float px, float py, float dt)
                 << " clr=" << g_solve.clearance << " frameMs=" << frameMs
                 << " -> (" << moveTarget.x << "," << moveTarget.y
                 << ") from (" << in.player.x << "," << in.player.y << ") ok=" << ok);
+        }
     } else if (!g_solve.shouldMove) {
         static int s_noMvN = 0;
         if ((s_noMvN++ % 120) == 0)

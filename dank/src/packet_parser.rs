@@ -651,6 +651,7 @@ const STAT_WISDOM: u8 = 27;
 const STAT_DEXTERITY: u8 = 28;
 const STAT_STARS: u8 = 30;
 const STAT_NAME: u8 = 31;
+const STAT_PORTAL_USABLE: u8 = 37;
 const STAT_CURRENT_FAME: u8 = 39;
 const STAT_MAX_HP_BOOST: u8 = 46;
 const STAT_MAX_MP_BOOST: u8 = 47;
@@ -1907,10 +1908,13 @@ impl ProxySession {
                     .map(|(_, _, s, _)| s.as_str())
                     .or_else(|| ent_opt.map(|e| e.name.as_str()))
                     .unwrap_or("");
+                let has_portal_usable = stats.iter().any(|(id, _, _, _)| *id == STAT_PORTAL_USABLE);
                 let is_non_portal = resolved_obj_type.is_some_and(is_bag_type)
                     || ent_opt.is_some_and(|e| e.is_player || e.is_pet || e.max_hp > 0);
                 let is_portal = !is_non_portal
-                    && (ent_opt.is_some_and(|e| e.is_portal) || is_portal_name(portal_name));
+                    && (ent_opt.is_some_and(|e| e.is_portal)
+                        || has_portal_usable
+                        || is_portal_name(portal_name));
                 if is_portal && should_scale_portal(portal_name, &self.plugin_config) {
                     modified |= upsert_int_stat(&mut stats, STAT_SIZE, self.plugin_config.portal_scale.clamp(100, 350));
                 }
@@ -2086,6 +2090,12 @@ impl ProxySession {
                 let mut r = PacketReader::new(body);
                 let err_id = if r.remaining() >= 4 { r.read_i32() } else { -1 };
                 let err_desc = if r.remaining() >= 2 { r.read_string() } else { String::new() };
+                self.loot_gate.in_flight = None;
+                self.pending_loot_dest.clear();
+                self.pending_quickslot_item = [0; 3];
+                self.pending_quickslot_adds = [0; 3];
+                self.pending_quickslot_at = None;
+                self.pending_quickslot2_swap_at = None;
                 crate::dlog!("[parser] S→C FAILURE errorId={} desc=\"{}\"", err_id, err_desc);
             }
             PKT_ALLYSHOOT | PKT_SHOWEFFECT | PKT_PONG | PKT_USEITEM | PKT_INVENTORYSWAP | PKT_NOTIFICATION | 69 | 114 | 120 | 165 | 169 => {}
@@ -2314,6 +2324,9 @@ impl ProxySession {
                             }
                             ent.name = sval.clone();
                         }
+                        STAT_PORTAL_USABLE => {
+                            ent.is_portal = true;
+                        }
                         STAT_GUILD_NAME => ent.guild = sval.clone(),
                         STAT_STARS => {
                             ent.is_player = true;
@@ -2510,7 +2523,26 @@ impl ProxySession {
                         STAT_MAX_HP => ent.max_hp = *ival,
                         STAT_EFFECTS => ent.effects = *ival as u32,
                         STAT_EFFECTS2 => ent.effects2 = *ival as u32,
-                        STAT_NAME => ent.name = sval.clone(),
+                        STAT_NAME => {
+                            if !ent.is_player
+                                && !ent.is_pet
+                                && ent.max_hp <= 0
+                                && !is_bag_type(ent.object_type)
+                                && is_portal_name(sval)
+                            {
+                                ent.is_portal = true;
+                            }
+                            ent.name = sval.clone();
+                        }
+                        STAT_PORTAL_USABLE => {
+                            if !ent.is_player
+                                && !ent.is_pet
+                                && ent.max_hp <= 0
+                                && !is_bag_type(ent.object_type)
+                            {
+                                ent.is_portal = true;
+                            }
+                        }
                         s if s >= STAT_INV0 && s <= STAT_INV0 + 7 => {
                             ent.bag_slots[(s - STAT_INV0) as usize] = *ival;
                         }
@@ -3107,19 +3139,8 @@ impl ProxySession {
 
         let mut used_inv_slots = [false; 8];
         let mut bag_ops = 0usize;
-        let mut first_bag_id = 0i32;
-        if let Some(&(_, _, fbid, _, _)) = bag_picks.first() {
-            first_bag_id = fbid;
-        }
         for (_, _, bag_id, bag_slot, bag_item) in bag_picks {
-            if bag_ops >= 4 {
-                break;
-            }
-            let is_cons = is_hp_consumable(bag_item) || is_mp_consumable(bag_item);
-            if bag_ops > 0 && !is_cons {
-                break;
-            }
-            let Some((dest_slot, dest_item)) = self.find_loot_dest_with_batch(bag_item, bag_ops > 0) else {
+            let Some((dest_slot, dest_item)) = self.find_loot_dest_with_batch(bag_item, false) else {
                 continue;
             };
             if dest_slot >= 4 && dest_slot < 12 && used_inv_slots[(dest_slot - 4) as usize] {
@@ -3131,32 +3152,16 @@ impl ProxySession {
                     continue;
                 }
             }
-            let ok = if bag_ops == 0 {
-                self.try_emit_gated_loot_swap(events, LootSwapRequest {
-                    x: px,
-                    y: py,
-                    bag_id,
-                    bag_slot,
-                    bag_item,
-                    dest_slot,
-                    dest_item,
-                    tick_id: self.last_tick_id,
-                })
-            } else if is_cons && bag_id == first_bag_id {
-                events.push(ParsedEvent::LootSwap(LootSwapRequest {
-                    x: px,
-                    y: py,
-                    bag_id,
-                    bag_slot,
-                    bag_item,
-                    dest_slot,
-                    dest_item,
-                    tick_id: self.last_tick_id,
-                }));
-                true
-            } else {
-                false
-            };
+            let ok = self.try_emit_gated_loot_swap(events, LootSwapRequest {
+                x: px,
+                y: py,
+                bag_id,
+                bag_slot,
+                bag_item,
+                dest_slot,
+                dest_item,
+                tick_id: self.last_tick_id,
+            });
             if !ok {
                 continue;
             }
@@ -3187,20 +3192,13 @@ impl ProxySession {
             }
             self.last_loot_swap_at = Some(now);
             crate::dlog!("[auto-loot] INVSWAP bag={} slot={} item={} -> player slot={} (dest_item={})", bag_id, bag_slot, bag_item, dest_slot, dest_item);
-            if !is_cons {
-                break;
-            }
+            break;
         }
 
-        // 2) Fast independent consumable auto-stacking: batch main-inventory consumables (slots 4..11)
-        //    directly into matching quickslots (< 6 qty or unlocked empty slot). Runs rapidly every tick
-        //    whenever non-consumable bag loot wasn't just occupying the transaction gate.
-        if self.plugin_config.stack_consumables && bag_ops == 0 {
-            let mut stacks_emitted = 0usize;
+        // 2) Independent consumable auto-stacking: move one main-inventory consumable (slots 4..11)
+        //    at a time through the transaction gate into a matching quickslot (< 6 qty or unlocked empty slot).
+        if self.plugin_config.stack_consumables && bag_ops == 0 && gate_ready {
             for i in 0..8 {
-                if stacks_emitted >= 4 {
-                    break;
-                }
                 if used_inv_slots[i] {
                     continue;
                 }
@@ -3212,38 +3210,23 @@ impl ProxySession {
                 if self.loot_gate.locked_slots.contains(&slot) || self.pending_loot_dest.contains_key(&slot) {
                     continue;
                 }
-                if let Some((qslot, qitem)) = self.find_quickslot_dest_with_batch(id, stacks_emitted > 0) {
+                if let Some((qslot, qitem)) = self.find_quickslot_dest_with_batch(id, false) {
                     let qidx = (qslot - 1_000_000) as usize;
                     if qidx == 2 && self.player.quick_slots[2].0 <= 0 && self.pending_quickslot2_swap_at.is_some() {
                         continue;
                     }
-                    let ok = if stacks_emitted == 0 {
-                        self.try_emit_gated_loot_swap(events, LootSwapRequest {
-                            x: px,
-                            y: py,
-                            bag_id: self.player.object_id,
-                            bag_slot: slot,
-                            bag_item: id,
-                            dest_slot: qslot,
-                            dest_item: qitem,
-                            tick_id: self.last_tick_id,
-                        })
-                    } else {
-                        events.push(ParsedEvent::LootSwap(LootSwapRequest {
-                            x: px,
-                            y: py,
-                            bag_id: self.player.object_id,
-                            bag_slot: slot,
-                            bag_item: id,
-                            dest_slot: qslot,
-                            dest_item: qitem,
-                            tick_id: self.last_tick_id,
-                        }));
-                        true
-                    };
+                    let ok = self.try_emit_gated_loot_swap(events, LootSwapRequest {
+                        x: px,
+                        y: py,
+                        bag_id: self.player.object_id,
+                        bag_slot: slot,
+                        bag_item: id,
+                        dest_slot: qslot,
+                        dest_item: qitem,
+                        tick_id: self.last_tick_id,
+                    });
                     if ok {
                         used_inv_slots[i] = true;
-                        stacks_emitted += 1;
                         if qslot == 1_000_002 && qitem <= 0 {
                             self.pending_quickslot2_swap_at = Some(now);
                         }
@@ -3256,6 +3239,7 @@ impl ProxySession {
                         }
                         self.last_loot_swap_at = Some(now);
                         crate::dlog!("[auto-loot] quickslot fast-stack inv slot={} item={} -> qslot={} (dest_item={})", slot, id, qslot, qitem);
+                        break;
                     }
                 }
             }
@@ -3325,7 +3309,7 @@ impl ProxySession {
                 let eff_qty = qty + self.pending_quickslot_adds[idx];
                 let gated = !in_batch && self.loot_gate.locked_slots.contains(&qslot);
                 return if eff_qty < 6 && !gated {
-                    Some((qslot, eff_id))
+                    Some((qslot, if qid > 0 { qid } else { -1 }))
                 } else {
                     None
                 };
@@ -4002,32 +3986,131 @@ enum PortalKind {
     Special,
 }
 
-fn is_portal_name(name: &str) -> bool {
+fn normalize_portal_name(name: &str) -> String {
     let trimmed = name.trim();
     if trimmed.is_empty() {
+        return String::new();
+    }
+    let unwrapped = if trimmed.starts_with('{') {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            val.get("t")
+                .and_then(|v| v.as_str())
+                .or_else(|| val.get("k").and_then(|v| v.as_str()))
+                .unwrap_or(trimmed)
+                .to_string()
+        } else {
+            trimmed.trim_matches(|c| c == '{' || c == '}').to_string()
+        }
+    } else {
+        trimmed.to_string()
+    };
+    let mut norm = unwrapped
+        .trim()
+        .strip_prefix("s.")
+        .unwrap_or(unwrapped.trim())
+        .to_ascii_lowercase()
+        .replace('_', " ");
+    if norm == "petyard" {
+        norm = "pet yard".to_string();
+    }
+    norm
+}
+
+fn is_portal_name(name: &str) -> bool {
+    let norm = normalize_portal_name(name);
+    if norm.is_empty() {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    lower.contains("portal")
+    norm.contains("portal")
         || matches!(
-            lower.as_str(),
+            norm.as_str(),
             "vault"
                 | "guild hall"
                 | "pet yard"
                 | "cloth bazaar"
+                | "grand bazaar"
                 | "bazaar"
                 | "daily quest room"
                 | "daily login room"
                 | "nexus"
                 | "wine cellar"
+                | "oryx's castle"
+                | "oryx's chamber"
+                | "oryx's sanctuary"
+                | "court of oryx"
                 | "arena"
                 | "tutorial"
                 | "training"
+                | "realm of the mad god"
+                | "manor of the immortals"
+                | "pirate cave"
+                | "forest maze"
+                | "spider den"
+                | "snake pit"
+                | "forbidden jungle"
+                | "the hive"
+                | "magic woods"
+                | "sprite world"
+                | "ancient ruins"
+                | "undead lair"
+                | "heroic undead lair"
+                | "abyss of demons"
+                | "heroic abyss of demons"
+                | "toxic sewers"
+                | "cursed library"
+                | "mad lab"
+                | "haunted cemetery"
+                | "puppet master's theatre"
+                | "candyland hunting grounds"
+                | "candy land"
+                | "davy jones' locker"
+                | "ocean trench"
+                | "tomb of the ancients"
+                | "ice cave"
+                | "parasite chambers"
+                | "mountain temple"
+                | "lair of draconis"
+                | "deadwater docks"
+                | "woodland labyrinth"
+                | "the crawling depths"
+                | "the nest"
+                | "advanced nest"
+                | "secluded thicket"
+                | "lost halls"
+                | "cultist hideout"
+                | "the void"
+                | "fungal cavern"
+                | "crystal cavern"
+                | "the shatters"
+                | "moonlight village"
+                | "kogbold steamworks"
+                | "advanced kogbold steamworks"
+                | "sulfurous wetlands"
+                | "spectral penitentiary"
+                | "tavern"
+                | "cnidarian reef"
+                | "shaitan's lair"
+                | "lair of shaitan"
+                | "high tech terror"
+                | "third dimension"
+                | "the machine"
+                | "battle for the nexus"
+                | "belladonna's garden"
+                | "bella's garden"
+                | "santa's workshop"
+                | "mad god mayhem"
+                | "rainbow road"
+                | "malogia"
+                | "untaris"
+                | "forax"
+                | "katalund"
+                | "oryx chicken chamber"
+                | "queen bunny chamber"
         )
 }
 
 fn classify_portal_name(name: &str) -> PortalKind {
-    let lower = name.trim().to_ascii_lowercase();
+    let lower = normalize_portal_name(name);
     if lower.contains("vault") {
         PortalKind::Vault
     } else if lower.contains("guild hall") {
@@ -4038,7 +4121,7 @@ fn classify_portal_name(name: &str) -> PortalKind {
         PortalKind::Bazaar
     } else if lower.contains("daily quest") || lower.contains("daily login") || lower.contains("tinkerer") {
         PortalKind::DailyQuest
-    } else if lower.contains("nexusportal.") || (lower.contains('(') && lower.contains("/85)")) || lower.contains("realm of the mad god") || lower == "realm portal" {
+    } else if lower.contains("nexusportal.") || (lower.contains('(') && (lower.contains("/85)") || lower.contains("/100)"))) || lower.contains("realm of the mad god") || lower == "realm portal" {
         PortalKind::Realm
     } else if lower == "nexus" || lower == "nexus portal" {
         PortalKind::Nexus
@@ -4486,5 +4569,64 @@ mod tests {
         let s = r.read_string();
         assert_eq!(f, 1234.5f32);
         assert_eq!(s, "WTS Deca 10GL");
+    }
+
+    #[test]
+    fn portal_detection_and_classification_covers_exalt_names() {
+        assert!(is_portal_name(r#"{"t":"s.petyard"}"#));
+        assert!(is_portal_name(r#"{"t":"s.guild_hall"}"#));
+        assert!(is_portal_name(r#"{"t":"s.vault"}"#));
+        assert!(is_portal_name(r#"{"t":"s.nexus"}"#));
+        assert!(is_portal_name("Grand Bazaar"));
+        assert!(is_portal_name("Daily Quest Room"));
+        assert!(is_portal_name("NexusPortal.Hearth (46/85)"));
+        assert!(is_portal_name("Manor of the Immortals"));
+        assert!(is_portal_name("Pirate Cave"));
+        assert!(is_portal_name("The Shatters"));
+        assert!(!is_portal_name(""));
+        assert!(!is_portal_name("Medusa"));
+
+        let mut cfg = ProxyPluginConfig::default();
+        cfg.portal_scale_dungeons = false;
+        cfg.portal_scale_realms = false;
+        cfg.portal_scale_nexus = false;
+        cfg.portal_scale_vault = false;
+        cfg.portal_scale_guild_hall = false;
+        cfg.portal_scale_pet_yard = false;
+        cfg.portal_scale_bazaar = false;
+        cfg.portal_scale_daily_quest = false;
+        cfg.portal_scale_special = false;
+
+        assert!(!should_scale_portal("Manor of the Immortals", &cfg));
+        cfg.portal_scale_dungeons = true;
+        assert!(should_scale_portal("Manor of the Immortals", &cfg));
+
+        assert!(!should_scale_portal(r#"{"t":"s.petyard"}"#, &cfg));
+        cfg.portal_scale_pet_yard = true;
+        assert!(should_scale_portal(r#"{"t":"s.petyard"}"#, &cfg));
+
+        assert!(!should_scale_portal(r#"{"t":"s.guild_hall"}"#, &cfg));
+        cfg.portal_scale_guild_hall = true;
+        assert!(should_scale_portal(r#"{"t":"s.guild_hall"}"#, &cfg));
+
+        assert!(!should_scale_portal(r#"{"t":"s.vault"}"#, &cfg));
+        cfg.portal_scale_vault = true;
+        assert!(should_scale_portal(r#"{"t":"s.vault"}"#, &cfg));
+
+        assert!(!should_scale_portal(r#"{"t":"s.nexus"}"#, &cfg));
+        cfg.portal_scale_nexus = true;
+        assert!(should_scale_portal(r#"{"t":"s.nexus"}"#, &cfg));
+
+        assert!(!should_scale_portal("Grand Bazaar", &cfg));
+        cfg.portal_scale_bazaar = true;
+        assert!(should_scale_portal("Grand Bazaar", &cfg));
+
+        assert!(!should_scale_portal("Daily Quest Room", &cfg));
+        cfg.portal_scale_daily_quest = true;
+        assert!(should_scale_portal("Daily Quest Room", &cfg));
+
+        assert!(!should_scale_portal("NexusPortal.Hearth (46/85)", &cfg));
+        cfg.portal_scale_realms = true;
+        assert!(should_scale_portal("NexusPortal.Hearth (46/85)", &cfg));
     }
 }

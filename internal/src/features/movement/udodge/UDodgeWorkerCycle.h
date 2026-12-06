@@ -97,6 +97,11 @@ inline void RunCycle(const Path::PlannerSnapshot& local, Result& latest,
     // solver treats exactly as "no advice".
     const auto timed0 = std::chrono::steady_clock::now();
     static SpacetimeDodge::State timedState;   // retained plan across cycles (worker thread only)
+    static uint32_t s_lastCycleSeq = 0;
+    if (local.seq <= s_lastCycleSeq) {
+        timedState = SpacetimeDodge::State{};
+    }
+    s_lastCycleSeq = local.seq;
     SpacetimeDodge::Input timedIn{};
     const double nowMs = planningNowMs();
     Timed::BuildInput(in, nowMs, 16.7f, budget, timedIn);
@@ -119,6 +124,9 @@ inline void RunCycle(const Path::PlannerSnapshot& local, Result& latest,
     latest.snapshotPlayer = local.player;
     latest.walkGoal = local.navGoal;
     latest.walkActive = local.goalWalkTo;
+    latest.wasdActive = false;
+    latest.lockId = local.hasLock ? local.map.lockId : 0;
+    latest.ringApproach = local.ringApproach;
     latest.groupActive = local.groupActive;
     latest.groupPos = local.groupPos;
     latest.groupBossId = local.groupBossId;
