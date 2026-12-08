@@ -71,6 +71,7 @@ export default class BattlepassFarmer {
     this.cfg = this.readConfig();
     Dank.config.setSafeWalk(true);
     Dank.config.setDodgeMode("unified");
+    Dank.config.setPlugin("auto-aim", "autoAimEnabled", true);
     Dank.config.setPlugin("auto-loot", "enabled", true);
     Dank.config.setPlugin("auto-loot", "stackConsumables", true);
     Dank.config.setPlugin("auto-loot", "walkToBagLoot", true);
@@ -246,7 +247,9 @@ export default class BattlepassFarmer {
     }
 
     if (intel.quest && intel.quest.hp > 0) {
-      if (intel.quest.distance > 9.0) {
+      if (intel.quest.distance > 20.0 && Dank.nav.canTp() && intel.allyCount > 0) {
+        Dank.nav.tpQuest();
+      } else if (intel.quest.distance > 9.0) {
         const beacon = Dank.nav.hopBeacon(intel.quest.x, intel.quest.y);
         if (!beacon) Dank.nav.walkTo(intel.quest.x, intel.quest.y);
       }
@@ -279,6 +282,10 @@ export default class BattlepassFarmer {
       const players = Dank.world.players().filter((p) => p.objectId !== Dank.self.objectId);
       if (players.length > 0) {
         players.sort((a, b) => a.distance - b.distance);
+        if (players[0].distance > 16.0 && Dank.nav.canTp()) {
+          Dank.nav.tp(players[0].name);
+          return 300;
+        }
         if (players[0].distance > 3.5) Dank.nav.walkTo(players[0].x, players[0].y);
         Dank.ui.status(`Following group -> ${players[0].name}`);
         return 140;

@@ -66,6 +66,8 @@ export default class NexusDungeonFarmer {
     this.cfg = this.readConfig();
     Dank.config.setSafeWalk(true);
     Dank.config.setDodgeMode("unified");
+    Dank.config.setPlugin("auto-aim", "autoAimEnabled", true);
+    Dank.config.setAutoFire(true);
     Dank.config.setPlugin("auto-loot", "enabled", true);
     Dank.config.setPlugin("auto-loot", "stackConsumables", true);
     Dank.config.setPlugin("auto-loot", "walkToBagLoot", true);
@@ -298,6 +300,9 @@ export default class NexusDungeonFarmer {
 
     // 2. CHAINED / BRANCHING PORTALS: Follow group into next stage once boss/loot done
     const noActiveQuestOrChest = (!intel.quest || intel.quest.hp <= 0) && !intel.chest;
+    if (this.dungeonState.sawBossOrChest && noActiveQuestOrChest && !this.dungeonState.bossClearedAt) {
+      this.dungeonState.bossClearedAt = now;
+    }
     if (noActiveQuestOrChest && intel.nextPortals.length > 0 && now - this.dungeonState.enteredAt > 3000) {
       const nextPortal = helpers.selectChainPortal(intel, this.cfg);
       if (nextPortal) {
@@ -323,21 +328,29 @@ export default class NexusDungeonFarmer {
       Dank.ui.status(
         `${intel.dungeonKind.toUpperCase()} | ${intel.quest.name} ${intel.quest.hpPct.toFixed(0)}% | ${intel.phase} | HP=${Dank.self.hpPotCount()} MP=${Dank.self.mpPotCount()}`,
       );
-      if (intel.preferredSpot && distToSpot(intel.preferredSpot) > 3.5) {
+      if (intel.quest.distance > 20.0 && Dank.nav.canTp() && intel.allyCount > 0) {
+        Dank.nav.tpQuest();
+      } else if (intel.preferredSpot && distToSpot(intel.preferredSpot) > 3.5) {
         Dank.nav.walkTo(intel.preferredSpot);
       } else if (this.cfg.followGroupInDungeon && intel.groupCenter && distToSpot(intel.groupCenter) > 7.5 && intel.quest.distance > 9.0) {
         Dank.nav.walkTo(intel.groupCenter);
+      } else if (intel.quest.distance > 6.5) {
+        Dank.nav.walkTo(intel.quest.x, intel.quest.y);
       }
       return 100;
     }
 
-    // 4. FOLLOW GROUP WHILE CLEARING / RUSHING (after loot picked up)
+    // 4. FOLLOW GROUP WHILE CLEARING / RUSHING (teleport if far, walk if close)
     if (this.cfg.followGroupInDungeon) {
       const anchor = helpers.findGroupAnchor(Dank, this.cfg);
       if (anchor) {
         this.dungeonState.noAllySince = 0;
         this.state = "FOLLOW_GROUP";
         Dank.ui.status(`Following group (${anchor.name} @ ${anchor.distance.toFixed(1)}t, ${anchor.count} allies)`);
+        if (anchor.distance > 16.0 && Dank.nav.canTp()) {
+          Dank.nav.tp(anchor.name);
+          return 300;
+        }
         if (anchor.distance > 3.5) {
           Dank.nav.walkTo(anchor.x, anchor.y);
         }
@@ -345,7 +358,17 @@ export default class NexusDungeonFarmer {
       }
     }
 
-    // 5. COMPLETION CHECK: Boss defeated, bags looted, no portals, everyone exited -> Nexus
+    // 5. COMPLETION CHECK: Boss & chest cleared + bags looted + no chain portal -> Nexus
+    if (this.dungeonState.bossClearedAt > 0 && noActiveQuestOrChest && !pendingBag && intel.nextPortals.length === 0) {
+      if (now - this.dungeonState.bossClearedAt >= 3500) {
+        Dank.ui.log("[farmer] Boss cleared & looted -> returning to Nexus");
+        Dank.chat.command("/nexus");
+        return 500;
+      }
+      Dank.ui.status("Dungeon cleared — checking for delayed loot/portals...");
+      return 200;
+    }
+
     const selfId = Dank.self.objectId;
     const allies = Dank.world.players().filter((p) => (selfId > 0 ? p.objectId !== selfId : (p.distance ?? 0) > 0.25)).length;
     if (allies <= 0 && this.dungeonState.sawBossOrChest && now - this.dungeonState.enteredAt > 12000) {
