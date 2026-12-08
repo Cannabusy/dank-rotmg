@@ -52,7 +52,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     id: "auto-aim", name: "Auto Aim", category: "Combat", enabled: true, implType: "dll",
     description: "Automatically aims at enemies using your weapon.",
     settings: [
-      { key: "autoAimMode", label: "Aim mode", hint: "Target selection rule: closest to you, highest HP, or closest to your cursor.", type: "select", default: "2", options: ["Closest to player", "Highest HP", "Closest to mouse"] },
+      { key: "autoAimMode", label: "Aim mode", hint: "Target selection rule: closest to you, highest HP, or closest to your cursor.", type: "select", default: "0", options: ["Closest to player", "Highest HP", "Closest to mouse"] },
       { key: "autoAimPrioritizeBosses", label: "Boss priority", hint: "Locks onto quest/boss targets before regular enemies.", type: "boolean", default: true },
       { key: "autoAimIgnoreWalls", label: "Skip walls", hint: "Skips entities without health bars such as walls and pillars.", type: "boolean", default: true },
       { key: "autoAimIgnoreScenery", label: "Skip breakables", hint: "Skips non-shooting scenery and breakable objects.", type: "boolean", default: true },
@@ -525,19 +525,19 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     id: "damage-sniffer", name: "DPS Meter", category: "Debug", enabled: true, implType: "proxy",
     description: "Log and analyze incoming/outgoing damage, Soulbound progress, and Boss HP% phases.",
     settings: [
-      { key: "_ui_logHits", label: "Log hits", hint: "Writes incoming hit damage events to the DankRealm log.", type: "boolean", default: false },
+      { key: "_ui_logHits", label: "Log hits", hint: "Writes incoming hit damage events to the DankRealm log.", type: "boolean", default: true },
       { key: "_ui_dpsWindow", label: "DPS window (s)", hint: "Rolling window (seconds) used for DPS calculations.", type: "range", default: 10, min: 1, max: 60, step: 1 },
       { key: "_ui_bossPhaseAlerts", label: "Boss HP% phase alerts", hint: "Emits HUD/dashboard alerts when your active quest crosses 75%, 50%, and 25% HP.", type: "boolean", default: true },
     ],
   },
   {
-    id: "packet-logger", name: "Packet Log", category: "Debug", enabled: false, implType: "proxy",
-    description: "Log all packets and unknown packet IDs for R&D.",
+    id: "packet-logger", name: "Packet Log", category: "Debug", enabled: true, implType: "proxy",
+    description: "Log unknown packet IDs and record behavior corpus for R&D.",
     settings: [
-      { key: "_ui_logServer", label: "Log server", hint: "Logs incoming S->C packet IDs and sizes.", type: "boolean", default: true },
+      { key: "_ui_logServer", label: "Log server", hint: "Logs incoming S->C packet IDs and sizes.", type: "boolean", default: false },
       { key: "_ui_logClient", label: "Log client", hint: "Logs outgoing C->S packet IDs and sizes.", type: "boolean", default: false },
       { key: "_ui_packetDumpHex", label: "Dump decrypted hex & ASCII", hint: "Includes full decrypted payload hex/ASCII dumps (heavy I/O — enable only while inspecting packets).", type: "boolean", default: false },
-      { key: "_ui_recordBehavior", label: "Record behavior corpus (JSONL)", hint: "Records schema-versioned (ctx, action, dt) JSONL events for offline profile distillation. Zero credentials logged.", type: "boolean", default: false },
+      { key: "_ui_recordBehavior", label: "Record behavior corpus (JSONL)", hint: "Records schema-versioned (ctx, action, dt) JSONL events for offline profile distillation. Zero credentials logged.", type: "boolean", default: true },
     ],
   },
   {

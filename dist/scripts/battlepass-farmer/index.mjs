@@ -41,7 +41,16 @@ export default class BattlepassFarmer {
     this.nexusAnchor = null;
     this.ghallState = { enteredAt: 0, saidPotsAt: 0, lastCooldownAt: 0 };
     this.vaultState = { enteredAt: 0, lastCooldownAt: 0 };
-    this.dungeonState = { enteredAt: 0, sawBossOrChest: false, bagHoldUntil: 0, noAllySince: 0 };
+    this.dungeonState = {
+      enteredAt: 0,
+      sawBossOrChest: false,
+      bossClearedAt: 0,
+      bagHoldUntil: 0,
+      noAllySince: 0,
+      exploreTarget: null,
+      exploreUntil: 0,
+      exploreStep: 0,
+    };
     this.lastAutoFire = null;
     this.lastLockId = null;
   }
@@ -106,7 +115,16 @@ export default class BattlepassFarmer {
     } else if (Dank.world.isNexus()) {
       this.nexusAnchor = { x: Dank.self.x, y: Dank.self.y };
     } else if (!Dank.world.inSafeZone()) {
-      this.dungeonState = { enteredAt: now, sawBossOrChest: false, bagHoldUntil: 0, noAllySince: 0 };
+      this.dungeonState = {
+        enteredAt: now,
+        sawBossOrChest: false,
+        bossClearedAt: 0,
+        bagHoldUntil: 0,
+        noAllySince: 0,
+        exploreTarget: null,
+        exploreUntil: 0,
+        exploreStep: 0,
+      };
     }
     Dank.ui.log(`[battlepass] Entered ${mapName}`);
   }
@@ -219,6 +237,10 @@ export default class BattlepassFarmer {
     }
 
     if (intel.quest || intel.chest) this.dungeonState.sawBossOrChest = true;
+    const noActiveQuestOrChest = (!intel.quest || intel.quest.hp <= 0) && !intel.chest;
+    if (!Dank.world.isRealm() && this.dungeonState.sawBossOrChest && noActiveQuestOrChest && !this.dungeonState.bossClearedAt) {
+      this.dungeonState.bossClearedAt = now;
+    }
 
     const bag = findBestBag(14);
     if (bag && Dank.self.hpPct >= 45) {
@@ -233,8 +255,9 @@ export default class BattlepassFarmer {
     }
 
     // Enter any dropped dungeon portal matching an active mission!
+    // In Realm, enter immediately regardless of active Realm quest; in dungeons, wait until boss/chest done.
     const matchingPortal = findMatchingPortal(Dank.world.portals(), keywords, 0);
-    if (matchingPortal && (!intel.quest || intel.quest.hp <= 0)) {
+    if (matchingPortal && (Dank.world.isRealm() || noActiveQuestOrChest)) {
       Dank.ui.status(`Mission Dungeon -> ${matchingPortal.name}`);
       Dank.nav.walkAndEnter(matchingPortal);
       return 220;
@@ -247,11 +270,17 @@ export default class BattlepassFarmer {
     }
 
     if (intel.quest && intel.quest.hp > 0) {
-      if (intel.quest.distance > 20.0 && Dank.nav.canTp() && intel.allyCount > 0) {
-        Dank.nav.tpQuest();
-      } else if (intel.quest.distance > 9.0) {
+      if (intel.quest.distance > 22.0 && Dank.nav.canTp()) {
+        if (Dank.nav.tpNear(intel.quest.x, intel.quest.y, 18) || (intel.allyCount > 0 && Dank.nav.tpQuest())) {
+          Dank.ui.status(`TP -> ${intel.quest.name}`);
+          return 350;
+        }
+      }
+      if (intel.quest.distance > 18.0) {
         const beacon = Dank.nav.hopBeacon(intel.quest.x, intel.quest.y);
         if (!beacon) Dank.nav.walkTo(intel.quest.x, intel.quest.y);
+      } else if (intel.quest.distance > 6.5) {
+        Dank.nav.walkTo(intel.quest.x, intel.quest.y);
       }
       const nextTitle = activeMissions[0]?.title ?? "Battlepass";
       Dank.ui.status(`${nextTitle} | ${intel.quest.name} ${intel.quest.hpPct.toFixed(0)}%`);
@@ -261,6 +290,10 @@ export default class BattlepassFarmer {
     if (Dank.world.isRealm()) {
       const q = Dank.world.quest();
       if (q) {
+        if (q.distance > 22.0 && Dank.nav.canTp() && Dank.nav.tpNear(q.x, q.y, 18)) {
+          Dank.ui.status(`Realm TP -> ${q.name}`);
+          return 350;
+        }
         if (q.distance > 18.0) {
           const beacon = Dank.nav.hopBeacon(q.x, q.y);
           if (!beacon) Dank.nav.walkTo(q.x, q.y);
@@ -274,28 +307,63 @@ export default class BattlepassFarmer {
       const cx = (sz.width || 2048) * 0.5;
       const cy = (sz.height || 2048) * 0.5;
       if (Dank.self.distanceTo(cx, cy) > 40) {
+        if (Dank.nav.canTp() && Dank.nav.tpNear(cx, cy, 24)) {
+          Dank.ui.status("Realm Mission: TP toward center...");
+          return 350;
+        }
         Dank.nav.walkTo(cx, cy);
         Dank.ui.status("Realm Mission: patrolling toward center...");
         return 250;
       }
-    } else if (this.cfg.followGroupInDungeon) {
-      const players = Dank.world.players().filter((p) => p.objectId !== Dank.self.objectId);
-      if (players.length > 0) {
-        players.sort((a, b) => a.distance - b.distance);
-        if (players[0].distance > 16.0 && Dank.nav.canTp()) {
-          Dank.nav.tp(players[0].name);
-          return 300;
+    } else {
+      // Dungeon: follow group (or TP if far), chase nearby enemies, or explore rooms for boss
+      if (this.cfg.followGroupInDungeon) {
+        const players = Dank.world.players().filter((p) => p.objectId !== Dank.self.objectId);
+        if (players.length > 0) {
+          players.sort((a, b) => a.distance - b.distance);
+          if (players[0].distance > 16.0 && Dank.nav.canTp()) {
+            Dank.nav.tp(players[0].name);
+            return 300;
+          }
+          if (players[0].distance > 3.5) Dank.nav.walkTo(players[0].x, players[0].y);
+          Dank.ui.status(`Following group -> ${players[0].name}`);
+          return 140;
         }
-        if (players[0].distance > 3.5) Dank.nav.walkTo(players[0].x, players[0].y);
-        Dank.ui.status(`Following group -> ${players[0].name}`);
-        return 140;
-      } else if (this.dungeonState.sawBossOrChest && now - this.dungeonState.enteredAt > 12000) {
-        if (!this.dungeonState.noAllySince) this.dungeonState.noAllySince = now;
-        if (now - this.dungeonState.noAllySince >= 4000) {
+      }
+
+      if (this.dungeonState.bossClearedAt > 0 && noActiveQuestOrChest && !bag && intel.nextPortals.length === 0) {
+        if (now - this.dungeonState.bossClearedAt >= 3500) {
+          Dank.ui.log("[battlepass] Boss cleared & looted -> returning to Nexus");
           Dank.chat.command("/nexus");
           return 500;
         }
+        Dank.ui.status("Dungeon cleared — checking for delayed loot/portals...");
+        return 200;
       }
+
+      const enemies = Dank.world.enemies().filter((e) => e.hp > 0 && e.distance <= 16).sort((a, b) => a.distance - b.distance);
+      if (enemies.length > 0) {
+        if (enemies[0].distance > 5.0) Dank.nav.walkTo(enemies[0].x, enemies[0].y);
+        Dank.ui.status(`Battlepass: clearing ${enemies[0].name} (${enemies[0].distance.toFixed(1)}t)`);
+        return 140;
+      }
+
+      if (!this.dungeonState.exploreTarget || now >= this.dungeonState.exploreUntil || Dank.self.distanceTo(this.dungeonState.exploreTarget) <= 2.5) {
+        const dirs = [
+          [1, 0], [0, 1], [-1, 0], [0, -1],
+          [0.707, 0.707], [-0.707, 0.707], [-0.707, -0.707], [0.707, -0.707],
+        ];
+        const idx = this.dungeonState.exploreStep % dirs.length;
+        this.dungeonState.exploreStep += 1;
+        this.dungeonState.exploreTarget = {
+          x: Dank.self.x + dirs[idx][0] * 18,
+          y: Dank.self.y + dirs[idx][1] * 18,
+        };
+        this.dungeonState.exploreUntil = now + 3500;
+      }
+      Dank.nav.walkTo(this.dungeonState.exploreTarget);
+      Dank.ui.status(`Exploring ${Dank.world.map()} for boss...`);
+      return 180;
     }
 
     Dank.ui.status(`Battlepass: ${Dank.world.map()} (${activeMissions.length} active)`);
