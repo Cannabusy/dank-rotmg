@@ -1632,6 +1632,7 @@ fn process_server_events(
                     }
                 }
                 eprintln!("[proxy] MapInfo: name={name}, display={display_name} ({width}x{height}) safe={safe_zone}");
+                crate::dlog!("[dungeon-research] enter map=\"{name}\" display=\"{display_name}\" size={width}x{height} safe={safe_zone}");
                 if let Some(state) = app.try_state::<AppState>() {
                     let mut s = state.inner.lock().unwrap();
                     s.last_sent_features.insert("inSafeZone".to_string(), serde_json::json!(safe_zone));
@@ -1874,6 +1875,12 @@ fn process_server_events(
                 }));
             }
             ParsedEvent::OutgoingDamage { target_id, target_name, damage, kill, is_boss } => {
+                if *kill && *is_boss {
+                    crate::dlog!(
+                        "[dungeon-research] boss_kill map=\"{}\" boss=\"{}\" id={}",
+                        session.player.map_name, target_name, target_id
+                    );
+                }
                 let damaging = (session.player.effects & 0x0004_0000) != 0;
                 let berserk = (session.player.effects & 0x0008_0000) != 0;
                 let _ = app.emit("damage-sniffer-outgoing", serde_json::json!({

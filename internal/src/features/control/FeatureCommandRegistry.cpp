@@ -168,7 +168,6 @@ namespace {
             FH("scriptEnemyLockId", {
                 const int32_t id = f.Int();
                 DangerPlanner::SetEnemyLock(id);
-                AutoAim::SetLockTarget(id > 0 ? id : -1);
             }),
             FH_TEXT("scriptMbcGroupGoal", UDodge::SetGroupPreference),
             FH("scriptCombatTargetId", {

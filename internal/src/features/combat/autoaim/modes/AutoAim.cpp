@@ -29,6 +29,7 @@ namespace {
 // ── Frame-level state ─────────────────────────────────────────────────────────
 static std::atomic<bool>    s_enabled{ false };
 static std::atomic<int>     s_aimModeInt{ 0 };
+static std::atomic<int>     s_userAimModeInt{ 0 };
 static std::atomic<int32_t> s_lockedEnemyId{ -1 };
 
 static std::atomic<bool>    s_shootInvulnerable{ false };
@@ -260,7 +261,9 @@ bool IsEnabled() { return s_enabled.load(std::memory_order_relaxed); }
 
 void SetAimMode(TargetSelector::Mode mode) {
     const int raw = static_cast<int>(mode);
-    s_aimModeInt.store((raw < 0 || raw > 3) ? 0 : raw, std::memory_order_relaxed);
+    const int clamped = (raw < 0 || raw > 3) ? 0 : raw;
+    s_userAimModeInt.store(clamped, std::memory_order_relaxed);
+    s_aimModeInt.store(clamped, std::memory_order_relaxed);
 }
 TargetSelector::Mode GetAimMode() {
     return static_cast<TargetSelector::Mode>(s_aimModeInt.load(std::memory_order_relaxed));
@@ -268,7 +271,11 @@ TargetSelector::Mode GetAimMode() {
 
 void SetLockTarget(int32_t enemyId) {
     s_lockedEnemyId.store(enemyId, std::memory_order_relaxed);
-    s_aimModeInt.store(static_cast<int>(TargetSelector::Mode::Locked), std::memory_order_relaxed);
+    if (enemyId > 0) {
+        s_aimModeInt.store(static_cast<int>(TargetSelector::Mode::Locked), std::memory_order_relaxed);
+    } else {
+        s_aimModeInt.store(s_userAimModeInt.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
 }
 
 // Pure forwarder — precedence lives in AimHooks (see the note in AutoAim.h).
