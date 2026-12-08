@@ -1896,6 +1896,18 @@ impl ProxySession {
             if self.plugin_config.anti_debuff_effects2_mask != 0 {
                 modified |= Self::apply_debuff_clear(&mut stats, STAT_EFFECTS2, self.plugin_config.anti_debuff_effects2_mask);
             }
+            if self.plugin_config.suppress_player_hit {
+                if !stats.iter().any(|(id, _, _, _)| *id == STAT_EFFECTS) {
+                    let eff1 = (self.player.effects & !self.plugin_config.anti_debuff_effects1_mask) as i32;
+                    stats.push((STAT_EFFECTS, eff1, String::new(), 0));
+                    modified = true;
+                }
+                if !stats.iter().any(|(id, _, _, _)| *id == STAT_EFFECTS2) {
+                    let eff2 = (self.player.effects2 & !self.plugin_config.anti_debuff_effects2_mask) as i32;
+                    stats.push((STAT_EFFECTS2, eff2, String::new(), 0));
+                    modified = true;
+                }
+            }
 
             // ── Name / Stars / Guild spoofing ──
             if self.plugin_config.spoof_name && !self.plugin_config.displayed_name.is_empty() {
