@@ -131,7 +131,7 @@ export default class NexusDungeonFarmer {
     const vaultCdMs = 30_000;
     const vaultLast = this.vaultState?.lastCooldownAt ?? 0;
     if (this.cfg.autoDepositVault && Dank.self.freeInvSlots() <= this.cfg.minFreeSlotsToVault && Dank.vault.hasDepositableItems(true) && now - vaultLast >= vaultCdMs) {
-      const vaultPortal = Dank.world.portals().find((p) => /\bvault\b/i.test(p.name));
+      const vaultPortal = Dank.world.portals().find((p) => /\bvault\b|s\.vault/i.test(p.name));
       if (vaultPortal) {
         this.state = "VAULT_ENTERING";
         Dank.ui.status(`Inventory low (${Dank.self.freeInvSlots()} free) -> Vault`);
@@ -143,7 +143,7 @@ export default class NexusDungeonFarmer {
     // 2. Check Guild Hall pot restock loop
     const cdMs = Math.max(15, this.cfg.ghallRestockCooldownSec) * 1000;
     if (this.needsPotRestock() && now - this.ghallState.lastCooldownAt >= cdMs) {
-      const ghallPortal = Dank.world.portals().find((p) => /guild hall/i.test(p.name));
+      const ghallPortal = Dank.world.portals().find((p) => /guild[\s_]?hall/i.test(p.name));
       if (ghallPortal) {
         this.state = "GHALL_ENTERING";
         Dank.ui.status(

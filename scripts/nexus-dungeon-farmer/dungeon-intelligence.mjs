@@ -16,10 +16,19 @@ const SKIP_SAFE_PORTALS = [
   "vault",
   "guild hall",
   "cloth bazaar",
+  "grand bazaar",
   "left bazaar",
   "right bazaar",
+  "bazaar",
   "daily quest",
+  "daily login",
   "pet yard",
+  "petyard",
+  "tinkerer",
+  "wardrobe",
+  "arena",
+  "tutorial",
+  "training",
   "nexus",
 ];
 
@@ -38,13 +47,19 @@ function parseFilterTokens(csv) {
 }
 
 function isServicePortal(name) {
-  const lower = String(name || "").toLowerCase();
-  return SKIP_SAFE_PORTALS.some((k) => lower.includes(k));
+  const norm = String(name || "").toLowerCase().replace(/[._]/g, " ");
+  return SKIP_SAFE_PORTALS.some((k) => norm.includes(k));
 }
 
 function isRealmPortal(name) {
   const lower = String(name || "").toLowerCase();
-  return lower.includes("realm of the mad god") || lower.startsWith("realm portal") || /\brealm\b/.test(lower);
+  return (
+    lower.includes("nexusportal.") ||
+    /\(\d+\/85\)/.test(lower) ||
+    lower.includes("realm of the mad god") ||
+    lower.startsWith("realm portal") ||
+    /\brealm\b/.test(lower)
+  );
 }
 
 const TOGGLE_KEYWORDS = {

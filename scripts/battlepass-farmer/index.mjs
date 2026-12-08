@@ -1,17 +1,17 @@
 import { Dank } from "@dankrealm/sdk";
 
-const SAFE_SKIP = ["vault", "guild hall", "cloth bazaar", "grand bazaar", "bazaar", "daily quest", "pet yard", "nexus"];
+const SAFE_SKIP = ["vault", "guild hall", "cloth bazaar", "grand bazaar", "bazaar", "daily quest", "daily login", "pet yard", "petyard", "tinkerer", "wardrobe", "arena", "tutorial", "training", "nexus"];
 
 function isServicePortal(name) {
-  const lower = String(name || "").toLowerCase();
-  return SAFE_SKIP.some((k) => lower.includes(k));
+  const norm = String(name || "").toLowerCase().replace(/[._]/g, " ");
+  return SAFE_SKIP.some((k) => norm.includes(k));
 }
 
 function isRealmPortal(p) {
   if (!p) return false;
   if (p.isRealm) return true;
   const lower = String(p.name || "").toLowerCase();
-  return /realm of the mad god|glowing realm|\brealm\b|\(\d+\/85\)/i.test(lower);
+  return /nexusportal\.|realm of the mad god|glowing realm|\brealm\b|\(\d+\/85\)/i.test(lower);
 }
 
 function findMatchingPortal(portals, keywords, minPlayers = 0) {
@@ -117,7 +117,7 @@ export default class BattlepassFarmer {
     }
 
     if (this.cfg.autoDepositVault && Dank.self.freeInvSlots() <= this.cfg.minFreeSlotsToVault && Dank.vault.hasDepositableItems(true) && now - this.vaultState.lastCooldownAt >= 30_000) {
-      const vp = Dank.world.portals().find((p) => /\bvault\b/i.test(p.name));
+      const vp = Dank.world.portals().find((p) => /\bvault\b|s\.vault/i.test(p.name));
       if (vp) {
         Dank.ui.status(`Battlepass: inventory low (${Dank.self.freeInvSlots()} free) -> Vault`);
         Dank.nav.walkAndEnter(vp);
@@ -127,7 +127,7 @@ export default class BattlepassFarmer {
 
     const cdMs = Math.max(15, this.cfg.ghallRestockCooldownSec) * 1000;
     if (this.cfg.enableGhallRestock && (Dank.self.hpPotCount(true) < this.cfg.minHpPots || Dank.self.mpPotCount(true) < this.cfg.minMpPots) && now - this.ghallState.lastCooldownAt >= cdMs) {
-      const gp = Dank.world.portals().find((p) => /guild hall/i.test(p.name));
+      const gp = Dank.world.portals().find((p) => /guild[\s_]?hall/i.test(p.name));
       if (gp) {
         Dank.ui.status("Battlepass: restocking pots -> Guild Hall");
         Dank.nav.walkAndEnter(gp);
