@@ -20,6 +20,17 @@ const STORAGE_KEY = "dank_mission_tracker_v1";
 
 const DEFAULT_MISSIONS: MissionEntry[] = [
   {
+    id: "s32-first-descent",
+    title: "The First Descent into Frost (Sprite/Snake)",
+    branch: "Crucible",
+    repeatable: false,
+    matchKeyword: "sprite|snake",
+    progress: 0,
+    target: 4,
+    reward: "Intermediate Ring Chest + 1250 BXP",
+    claimedAtMs: null,
+  },
+  {
     id: "s32-primordial",
     title: "Primordial Cavern Clears",
     branch: "Seasonal",

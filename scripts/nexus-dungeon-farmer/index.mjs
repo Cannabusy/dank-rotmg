@@ -329,7 +329,9 @@ export default class NexusDungeonFarmer {
         `${intel.dungeonKind.toUpperCase()} | ${intel.quest.name} ${intel.quest.hpPct.toFixed(0)}% | ${intel.phase} | HP=${Dank.self.hpPotCount()} MP=${Dank.self.mpPotCount()}`,
       );
       if (intel.quest.distance > 20.0 && Dank.nav.canTp() && intel.allyCount > 0) {
-        Dank.nav.tpQuest();
+        if (!Dank.nav.tpNear(intel.quest.x, intel.quest.y, 18)) {
+          Dank.nav.tpQuest();
+        }
       } else if (intel.preferredSpot && distToSpot(intel.preferredSpot) > 3.5) {
         Dank.nav.walkTo(intel.preferredSpot);
       } else if (this.cfg.followGroupInDungeon && intel.groupCenter && distToSpot(intel.groupCenter) > 7.5 && intel.quest.distance > 9.0) {

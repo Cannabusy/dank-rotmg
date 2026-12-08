@@ -493,6 +493,24 @@ export function createDankRuntime(
         invoke("send_chat_command", { command: "/pq" }).catch(() => {});
         return true;
       },
+      tpNear: (targetX: number, targetY: number, minSavingTiles = 18) => {
+        if (signal.aborted || Date.now() - lastTpAt < 10_000) return false;
+        const s = getSnap();
+        if (!s.player) return false;
+        const selfDist = dist2d(s.player.x, s.player.y, targetX, targetY);
+        const candidates = s.entities
+          .filter((e) => {
+            if (!e.isPlayer || e.objectId === s.player!.objectId || !e.name) return false;
+            if (e.maxHp > 0 && (e.hp / e.maxHp) < 0.35) return false;
+            const d = dist2d(e.x, e.y, targetX, targetY);
+            return d + minSavingTiles < selfDist;
+          })
+          .sort((a, b) => dist2d(a.x, a.y, targetX, targetY) - dist2d(b.x, b.y, targetX, targetY));
+        if (candidates.length === 0) return false;
+        lastTpAt = Date.now();
+        invoke("send_chat_command", { command: `/tp ${candidates[0].name}` }).catch(() => {});
+        return true;
+      },
       recon: () => safeCommand("/recon"),
       connect: (server: string) => safeCommand(`/con ${server}`),
       canTp: () => Date.now() - lastTpAt >= 10_000,
