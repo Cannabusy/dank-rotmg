@@ -46,10 +46,21 @@ const DEFAULT_MISSIONS: MissionEntry[] = [
     title: "Defeat Jotunn / Oryxmas Encounters",
     branch: "Seasonal",
     repeatable: true,
-    matchKeyword: "jotunn",
+    matchKeyword: "jotunn|oryxmas|permafrost|snow|frost",
     progress: 0,
     target: 5,
     reward: "BXP + Event Chest (18h CD)",
+    claimedAtMs: null,
+  },
+  {
+    id: "s32-realm-heroes",
+    title: "Realm Heroes & Event Bosses",
+    branch: "Normal",
+    repeatable: true,
+    matchKeyword: "cube god|skull shrine|pentaract|hermit|sphinx|lord of the lost lands|ghost ship|rock dragon|avatar|statue|sentry|beehemoth|event|oryx",
+    progress: 0,
+    target: 5,
+    reward: "BXP + Realm Event Progress (18h CD)",
     claimedAtMs: null,
   },
   {
@@ -61,6 +72,17 @@ const DEFAULT_MISSIONS: MissionEntry[] = [
     progress: 0,
     target: 5,
     reward: "BXP + Quest Chest (18h CD)",
+    claimedAtMs: null,
+  },
+  {
+    id: "s32-midgame-daily",
+    title: "Epic & Court Dungeon Clears",
+    branch: "Normal",
+    repeatable: true,
+    matchKeyword: "docks|woodland|crawling|davy|ice cave|ice citadel|parasite|mountain temple|third dimension|thicket|wetlands",
+    progress: 0,
+    target: 3,
+    reward: "BXP + Epic Quest Chest (18h CD)",
     claimedAtMs: null,
   },
   {
@@ -115,7 +137,12 @@ export function MissionTrackerCard({
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          // Merge any newly added default missions without overwriting saved user progress
+          const seen = new Set(parsed.map((m: any) => m?.id));
+          const missing = DEFAULT_MISSIONS.filter((d) => !seen.has(d.id));
+          return missing.length > 0 ? [...parsed, ...missing] : parsed;
+        }
       }
     } catch {}
     return DEFAULT_MISSIONS;
@@ -173,16 +200,23 @@ export function MissionTrackerCard({
     );
   }, [autoTrack, playerMap, lastMapSeen]);
 
-  // Auto-increment matching boss missions on boss kill
+  // Auto-increment matching boss / realm event / encounter missions on kill
   useEffect(() => {
     if (!autoTrack) return;
+    let lastKillKey = "";
+    let lastKillAt = 0;
     const unlisten = listen<{ targetName?: string; kill?: boolean; isBoss?: boolean }>("damage-sniffer-outgoing", (ev) => {
-      if (!ev.payload?.kill || !ev.payload?.isBoss || !ev.payload?.targetName) return;
-      const bossName = ev.payload.targetName;
+      if (!ev.payload?.kill || !ev.payload?.targetName) return;
+      const targetName = ev.payload.targetName.trim();
+      if (!targetName) return;
+      const now = Date.now();
+      if (targetName === lastKillKey && now - lastKillAt < 1500) return;
+      lastKillKey = targetName;
+      lastKillAt = now;
       setMissions((prev) =>
         prev.map((m) => {
           if (m.claimedAtMs != null || m.progress >= m.target) return m;
-          if (!matchesKeyword(bossName, m.matchKeyword)) return m;
+          if (!matchesKeyword(targetName, m.matchKeyword)) return m;
           return { ...m, progress: Math.min(m.target, m.progress + 1) };
         }),
       );

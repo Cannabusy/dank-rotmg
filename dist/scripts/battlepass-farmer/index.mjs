@@ -14,7 +14,7 @@ function isRealmPortal(p) {
   return /nexusportal\.|realm of the mad god|glowing realm|\brealm\b|\(\d+\/85\)/i.test(lower);
 }
 
-function findMatchingPortal(portals, keywords, minPlayers = 0) {
+function findMatchingPortal(portals, keywords, minPlayers = 0, branchFilter = "All") {
   const candidates = portals.filter((p) => {
     if (!p?.name || isServicePortal(p.name) || isRealmPortal(p)) return false;
     if ((p.playerCount ?? 0) < minPlayers) return false;
@@ -23,6 +23,10 @@ function findMatchingPortal(portals, keywords, minPlayers = 0) {
     return keywords.some((k) => lower.includes(k));
   });
   if (candidates.length === 0) return null;
+  if (typeof Dank.missions?.prioritizePortals === "function") {
+    const ranked = Dank.missions.prioritizePortals(candidates, branchFilter);
+    if (ranked.length > 0) return ranked[0];
+  }
   candidates.sort((a, b) => ((b.playerCount ?? 0) - (a.playerCount ?? 0)) || ((a.distance ?? 999) - (b.distance ?? 999)));
   return candidates[0];
 }
@@ -154,7 +158,7 @@ export default class BattlepassFarmer {
       }
     }
 
-    const missionPortal = findMatchingPortal(Dank.world.portals(), keywords, this.cfg.portalMinPlayers);
+    const missionPortal = findMatchingPortal(Dank.world.portals(), keywords, this.cfg.portalMinPlayers, this.cfg.branchFilter);
     if (missionPortal) {
       const label = activeMissions.length > 0 ? `Mission Portal -> ${missionPortal.name}` : `All Missions Done -> ${missionPortal.name}`;
       Dank.ui.status(label);
@@ -256,7 +260,7 @@ export default class BattlepassFarmer {
 
     // Enter any dropped dungeon portal matching an active mission!
     // In Realm, enter immediately regardless of active Realm quest; in dungeons, wait until boss/chest done.
-    const matchingPortal = findMatchingPortal(Dank.world.portals(), keywords, 0);
+    const matchingPortal = findMatchingPortal(Dank.world.portals(), keywords, 0, this.cfg.branchFilter);
     if (matchingPortal && (Dank.world.isRealm() || noActiveQuestOrChest)) {
       Dank.ui.status(`Mission Dungeon -> ${matchingPortal.name}`);
       Dank.nav.walkAndEnter(matchingPortal);
@@ -276,7 +280,9 @@ export default class BattlepassFarmer {
           return 350;
         }
       }
-      if (intel.quest.distance > 18.0) {
+      if (intel.preferredSpot && Dank.self.distanceTo(intel.preferredSpot) > (intel.phase === "ROTATE" ? 1.2 : 3.5)) {
+        Dank.nav.walkTo(intel.preferredSpot);
+      } else if (intel.quest.distance > 18.0) {
         const beacon = Dank.nav.hopBeacon(intel.quest.x, intel.quest.y);
         if (!beacon) Dank.nav.walkTo(intel.quest.x, intel.quest.y);
       } else if (intel.quest.distance > 6.5) {

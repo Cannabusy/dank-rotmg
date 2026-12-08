@@ -9,6 +9,7 @@
 #include "features/combat/autoaim/shoot/ProjNoclip.h"
 #include "core/il2cpp/Il2CppContainers.h"
 #include "gui/tabs/WorldTAB.h"
+#include "features/control/FeatureState.h"
 #include "DangerPlanner.h"
 #include "DiagTiming.h"
 #include "GameState.h"
@@ -199,6 +200,12 @@ static void RunTick()
     cfg.prioritizeBosses     = s_prioritizeBosses.load(std::memory_order_relaxed);
     cfg.ignoreWalls          = s_ignoreWalls.load(std::memory_order_relaxed);
     cfg.ignoreScenery        = s_ignoreScenery.load(std::memory_order_relaxed);
+    if (FeatureState::GetInSafeZone()) {
+        char mapName[64] = {};
+        if (WorldTAB::ReadMapName(mapName, sizeof(mapName)) && std::strstr(mapName, "Guild Hall") != nullptr) {
+            cfg.ignoreScenery = false;
+        }
+    }
     cfg.ignoreCubes          = s_ignoreCubes.load(std::memory_order_relaxed);
     cfg.rangeLeadBias        = s_rangeLeadBias.load(std::memory_order_relaxed);
     cfg.mouseBoundingEnabled = s_mouseBoundingEnabled.load(std::memory_order_relaxed);

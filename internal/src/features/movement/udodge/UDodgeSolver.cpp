@@ -267,11 +267,20 @@ float ScoreCand(const Cand& c, Vec2 player, const Goal& goal,
 
     // Advance toward the goal, but fade the pull to zero as the point approaches
     // the safety floor so near danger the dodge never chases the orbit line.
+    // For long-range weapons (>6.5t), never pull inward once already inside 72% of weapon range.
     if (goal.active) {
         const float progress = Len(Sub(player, goal.pos)) - Len(Sub(c.pos, goal.pos));
-        const float ramp = std::clamp((c.clr - kULatencyPad) / kUScoreStyleBand, 0.f, 1.f);
-        const float goalWeight = kSolveGoalW + (goal.fromLock ? kSolveLockGoalW : 0.f);
-        score += goalWeight * progress * ramp;
+        const float rangedFloor = (goal.fromLock && goal.maxRange > 6.5f)
+            ? (std::max)(goal.innerStandoff, goal.maxRange * 0.72f)
+            : 0.f;
+        const bool suppressInward = rangedFloor > 0.f
+            && Len(Sub(player, goal.lockPos)) <= rangedFloor
+            && progress > 0.f;
+        if (!suppressInward) {
+            const float ramp = std::clamp((c.clr - kULatencyPad) / kUScoreStyleBand, 0.f, 1.f);
+            const float goalWeight = kSolveGoalW + (goal.fromLock ? kSolveLockGoalW : 0.f);
+            score += goalWeight * progress * ramp;
+        }
     }
     if (goal.groupActive && goal.fromLock && !goal.walkTo) {
         score += 0.75f * std::clamp(Len(Sub(player, goal.groupPos)) - Len(Sub(c.pos, goal.groupPos)), -1.f, 1.f);
@@ -313,29 +322,23 @@ float ScoreCand(const Cand& c, Vec2 player, const Goal& goal,
     score += kSolveDurableW * c.dur;
 
     // Stay in shooting range: penalize a dodge point that sits OUTSIDE the boss
-    // weapon range, and for long-range classes (>6.5t) gently prefer outer kiting range (~78%).
+    // weapon range, and enforce a class/weapon-appropriate inner standoff so ranged
+    // classes (Staff/Wand/Bow >6.5t) hold ~72%+ of range instead of playing like melee.
     if (goal.fromLock && goal.maxRange > 0.f) {
         const float distToBoss = Len(Sub(c.pos, goal.lockPos));
         const float over = distToBoss - goal.maxRange;
         if (over > 0.f)
             score -= kSolveOutRangeW * over            // linear base (unchanged slope near the edge)
                    + kSolveOutRangeQuadW * over * over; // super-linear far-drift penalty
-        if (goal.maxRange > 6.5f) {
-            const float idealDist = goal.maxRange * 0.78f;
-            if (distToBoss < idealDist)
-                score -= 0.18f * (idealDist - distToBoss);
-        }
     }
 
-    // Never fight point-blank: penalize a dodge point INSIDE the inner-standoff
-    // ring so the annulus [innerStandoff, maxRange] — not the filled disk — is the
-    // held manifold. A SCORE term over the SAFE set (never a hard filter): if the
-    // only safe cells are inside the ring the player still dodges there (safety
-    // wins) and this pulls back outward next tick. Only when locked.
-    if (goal.fromLock && goal.innerStandoff > 0.f) {
+    const float effInnerStandoff = (goal.fromLock && goal.maxRange > 6.5f)
+        ? (std::max)(goal.innerStandoff, goal.maxRange * 0.72f)
+        : goal.innerStandoff;
+    if (goal.fromLock && effInnerStandoff > 0.f) {
         const float distToBoss = Len(Sub(c.pos, goal.lockPos));
-        if (distToBoss < goal.innerStandoff)
-            score -= kSolveInnerW * (goal.innerStandoff - distToBoss);
+        if (distToBoss < effInnerStandoff)
+            score -= kSolveInnerW * (effInnerStandoff - distToBoss);
     }
 
     // Don't sit ON a mob — the general standoff, for EVERY enemy rather than only

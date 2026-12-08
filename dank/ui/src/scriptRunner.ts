@@ -341,7 +341,13 @@ export function createDankRuntime(
         const hpPct = p && p.maxHp > 0 ? (p.hp / p.maxHp) * 100 : 100;
         const sick = ((p?.effects ?? 0) & 0x0000_0010) !== 0;
         const lowResources = hpPct < 55 || sick;
-        return { hpPct, sick, lowResources, recommendedStandoff: lowResources ? 2.2 : 1.0, recommendedHitScale: lowResources ? 1.15 : 1.0 };
+        const cls = (p?.className ?? "").toLowerCase();
+        const isMelee = /knight|warrior|paladin/.test(cls);
+        const isMid = /rogue|assassin|trickster|ninja|samurai|kensei/.test(cls);
+        const rangeClass = isMelee ? "melee" : isMid ? "mid" : "ranged";
+        const baseStandoff = isMelee ? 2.8 : isMid ? 4.6 : 6.2;
+        const recommendedStandoff = lowResources ? baseStandoff + 0.8 : baseStandoff;
+        return { hpPct, sick, lowResources, rangeClass, recommendedStandoff, recommendedHitScale: lowResources ? 1.15 : 1.0 };
       },
       distanceTo: (xOrPos: number | { x: number; y: number }, y?: number) => {
         const p = getSnap().player;
@@ -592,6 +598,14 @@ export function createDankRuntime(
         else if (map.includes("fungal") || map.includes("crystal")) dungeonKind = "cavern";
         else if (map.includes("nest")) dungeonKind = "nest";
         else if (map.includes("kogbold")) dungeonKind = "kogbold";
+        else if (map.includes("wine cellar") || map.includes("oryx")) dungeonKind = "oryx";
+        else if (map.includes("sprite")) dungeonKind = "sprite";
+
+        const orbitSpotAround = (boss: { x: number; y: number }, radius: number, dir = 1) => {
+          const curAng = Math.atan2(py - boss.y, px - boss.x);
+          const nextAng = curAng + dir * 0.52;
+          return { x: boss.x + Math.cos(nextAng) * radius, y: boss.y + Math.sin(nextAng) * radius };
+        };
 
         if (chest) {
           phase = "CHEST_PHASE";
@@ -648,6 +662,24 @@ export function createDankRuntime(
             standoff = Math.max(standoff, 5.2);
             hitScale = Math.max(hitScale, 1.18);
           }
+        } else if (!chest && dungeonKind === "nest" && q) {
+          // Killer Bee Queen: circle smoothly with the rotating stinger spray instead of cutting through it
+          if (qInvuln || qHpPct <= 85 || /stinger|swarm|sting|bee|circle|spin/i.test(joinedText)) {
+            phase = "ROTATE";
+            orbitHint = "nest-stinger-orbit";
+            standoff = Math.max(standoff, budget.rangeClass === "melee" ? 4.0 : 6.4);
+            hitScale = Math.max(hitScale, 1.15);
+            preferredSpot = orbitSpotAround(q, standoff, 1);
+          }
+        } else if (!chest && (dungeonKind === "oryx" || dungeonKind === "sprite") && q && qHpPct <= 75) {
+          phase = "ROTATE";
+          orbitHint = `${dungeonKind}-orbit`;
+          standoff = Math.max(standoff, budget.rangeClass === "melee" ? 3.8 : 6.0);
+          preferredSpot = orbitSpotAround(q, standoff, 1);
+        }
+
+        if (!chest && phase === "ROTATE" && q && !preferredSpot) {
+          preferredSpot = orbitSpotAround(q, standoff, 1);
         }
 
         // Compute nearby group centroid as default rally anchor for chaining / group safety
@@ -765,6 +797,43 @@ export function createDankRuntime(
           }
         }
         return tokens;
+      },
+      matches: (text: string, branchFilter = "All") => {
+        const lower = String(text || "").trim().toLowerCase();
+        if (!lower) return false;
+        const active = Dank.missions.getActive(branchFilter);
+        return active.some((m: any) =>
+          String(m.matchKeyword || "")
+            .split("|")
+            .some((tok) => {
+              const t = tok.trim().toLowerCase();
+              return t && lower.includes(t);
+            }),
+        );
+      },
+      prioritizePortals: (portals: any[], branchFilter = "All") => {
+        const active = Dank.missions.getActive(branchFilter);
+        return [...(portals || [])]
+          .map((p) => {
+            const lower = String(p?.name || "").toLowerCase();
+            let score = 0;
+            for (const m of active) {
+              const hit = String(m.matchKeyword || "")
+                .split("|")
+                .some((tok) => {
+                  const t = tok.trim().toLowerCase();
+                  return t && lower.includes(t);
+                });
+              if (hit) {
+                const rem = Math.max(1, (m.target ?? 1) - (m.progress ?? 0));
+                score += 100 + Math.round(50 / rem);
+              }
+            }
+            return { portal: p, score };
+          })
+          .filter((x) => x.score > 0 || active.length === 0)
+          .sort((a, b) => (b.score - a.score) || ((b.portal.playerCount ?? 0) - (a.portal.playerCount ?? 0)) || ((a.portal.distance ?? 999) - (b.portal.distance ?? 999)))
+          .map((x) => x.portal);
       },
     },
     ui: {

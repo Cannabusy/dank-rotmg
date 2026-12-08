@@ -829,6 +829,7 @@ void LearnFromAoePackets(const std::vector<WorldAoe>& aoes, uint64_t nowMs)
 void RebuildZones(DangerMap& out, float playerX, float playerY, const Settings& /*settings*/, uint64_t nowMs)
 {
     out.zoneCount = 0;
+    if (FeatureState::GetInSafeZone()) return;
     // Some enemies repeatedly blast themselves without a throwable warning.
     // Rebuild their known keepout envelopes from live positions every frame;
     // death/despawn therefore removes them without an arbitrary timer.
@@ -878,9 +879,12 @@ void RebuildZones(DangerMap& out, float playerX, float playerY, const Settings& 
         return speedTilesPerMs;
     };
 
+    const bool anyLiveEnemy = !EnemyTracker::GetSnapshot().empty();
     for (const WorldAoe& a : s_aoes) {
         if (!a.valid || !a.isDamaging) continue;
         if (a.isEnemyChecked && !a.isEnemy) continue;
+        // Ignore unverified ShowEffect rings/bursts (e.g. chest drop / portal spawn) when no enemies are present.
+        if (!a.isEnemyChecked && a.source == kAoeSrcSfx && !anyLiveEnemy) continue;
         if (!IsFinitePoint(a.destX, a.destY)) continue;
 
         const float elapsedMs = static_cast<float>(nowMs > a.spawnTick ? nowMs - a.spawnTick : 0u);
@@ -1012,10 +1016,10 @@ void PopulateEnemies(DangerMap& out, float playerX, float playerY, const Setting
 
     for (const EnemyTracker::Entry& e : EnemyTracker::GetSnapshot()) {
         if (!IsFinitePoint(e.x, e.y)) continue;
-        // Never treat stationary, non-shooting, invulnerable chests/props (e.g. Test Chest,
-        // Potion Chest, event reward chests) as hard body blockers or standoff repulsors.
+        // Never treat stationary, non-shooting, zero-hazard chests/props (e.g. Reward Chest,
+        // Potion Chest, static dungeon props) as hard body blockers or standoff repulsors.
         if (!e.hasProjectiles && EnemyHazards::KeepoutRadius(e.objType) <= 0.f &&
-            e.isInvulnerable && e.vx == 0.f && e.vy == 0.f && (userLockId == 0 || e.id != userLockId)) {
+            e.vx == 0.f && e.vy == 0.f && (userLockId == 0 || e.id != userLockId)) {
             continue;
         }
         const float dSq = DistSq(e.x, e.y, playerX, playerY);

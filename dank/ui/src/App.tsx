@@ -3384,11 +3384,39 @@ export function ScriptsTab({
               key={grp.title}
               style={{ border: "1px solid rgba(255,255,255,0.12)", borderRadius: 8, padding: "10px 14px 12px", margin: 0, background: "rgba(0,0,0,0.18)" }}
             >
-              <legend style={{ padding: "0 6px", fontSize: 11.5, fontWeight: 700, color: "var(--kush)", letterSpacing: "0.03em" }}>
-                {grp.title}
+              <legend style={{ padding: "0 6px", fontSize: 11.5, fontWeight: 700, color: "var(--kush)", letterSpacing: "0.03em", display: "flex", alignItems: "center", gap: 8 }}>
+                <span>{grp.title}</span>
+                {grp.fields.length > 8 && grp.fields.every((f) => f.type === "checkbox") && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn-ghost-dank btn-xs"
+                      onClick={() => updateCfg((prev) => {
+                        const next = { ...prev.values };
+                        for (const f of grp.fields) next[f.key] = true;
+                        return { ...prev, values: next };
+                      })}
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost-dank btn-xs"
+                      onClick={() => updateCfg((prev) => {
+                        const next = { ...prev.values };
+                        for (const f of grp.fields) next[f.key] = false;
+                        return { ...prev, values: next };
+                      })}
+                    >
+                      None
+                    </button>
+                  </>
+                )}
               </legend>
               {grp.note && <div style={{ fontSize: 11.5, color: "#9aa5b5", marginBottom: 8 }}>{grp.note}</div>}
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={grp.fields.length > 8 && grp.fields.every((f) => f.type === "checkbox")
+                ? { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px 16px" }
+                : { display: "flex", flexDirection: "column", gap: 8 }}>
                 {grp.fields.map((field, idx) => {
                   if (field.inlineWithPrev) return null;
                   const nextField = grp.fields[idx + 1]?.inlineWithPrev ? grp.fields[idx + 1] : null;

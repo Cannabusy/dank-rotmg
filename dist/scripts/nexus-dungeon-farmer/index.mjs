@@ -30,17 +30,8 @@ export default class NexusDungeonFarmer {
   readConfig() {
     const g = (k, d) => Dank.config.get(k, d);
     return {
+      ...Dank.config.values,
       filterMode: g("filterMode", "All Dungeons"),
-      dg_o3: g("dg_o3", true),
-      dg_shatters: g("dg_shatters", true),
-      dg_halls: g("dg_halls", true),
-      dg_moonlight: g("dg_moonlight", true),
-      dg_cavern: g("dg_cavern", true),
-      dg_nest: g("dg_nest", true),
-      dg_kogbold: g("dg_kogbold", true),
-      dg_tomb_ot: g("dg_tomb_ot", false),
-      dg_godlands: g("dg_godlands", false),
-      dg_event: g("dg_event", true),
       targetPortals: g("targetPortals", "all"),
       ignoreRealmPortals: g("ignoreRealmPortals", true),
       portalMinPlayers: Number(g("portalMinPlayers", 0)),
@@ -332,7 +323,7 @@ export default class NexusDungeonFarmer {
         if (!Dank.nav.tpNear(intel.quest.x, intel.quest.y, 18)) {
           Dank.nav.tpQuest();
         }
-      } else if (intel.preferredSpot && distToSpot(intel.preferredSpot) > 3.5) {
+      } else if (intel.preferredSpot && distToSpot(intel.preferredSpot) > (intel.phase === "ROTATE" ? 1.2 : 3.5)) {
         Dank.nav.walkTo(intel.preferredSpot);
       } else if (this.cfg.followGroupInDungeon && intel.groupCenter && distToSpot(intel.groupCenter) > 7.5 && intel.quest.distance > 9.0) {
         Dank.nav.walkTo(intel.groupCenter);

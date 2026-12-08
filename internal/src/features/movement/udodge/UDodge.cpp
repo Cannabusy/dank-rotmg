@@ -1031,6 +1031,10 @@ void Tick(void* player, float px, float py, float dt)
     // clears, autopilot's auto-lock resumes the orbit-fight. Safety is unchanged
     // and always authoritative — the solver only ever ranks SAFE cells.
     const bool wasdActive = steer.active && (steer.dirX != 0.f || steer.dirY != 0.f);
+    static ULONGLONG s_lastWasdMs = 0;
+    const ULONGLONG nowTickMs = GetTickCount64();
+    if (wasdActive) s_lastWasdMs = nowTickMs;
+    const bool inWasdGrace = wasdActive || (s_lastWasdMs > 0 && (nowTickMs - s_lastWasdMs) < 2000ULL);
 
     // Walk-to-spot goal (Shift+Click on empty ground or UI/script walkTarget).
     // Clear it when the user steers with WASD (overrides everything), or when
@@ -1847,6 +1851,48 @@ void Tick(void* player, float px, float py, float dt)
     s_prevWasdActive = wasdActive;
     s_prevWasdDir = wasdActive ? Vec2{ steer.dirX, steer.dirY } : Vec2{};
 
+    // During manual WASD control (+2s grace after release), yield to the player
+    // unless heavy incoming damage is predicted (e.g. >= 25% maxHp / >= 120 dmg,
+    // >= 3 close converging lanes, active damaging AoE, or standing on hazard ground).
+    if (inWasdGrace && !walkActive) {
+        int closeThreatLanes = 0;
+        float estThreatDmg = 0.f;
+        for (int i = 0; i < g_map.laneCount; ++i) {
+            const LaneThreat& L = g_map.lanes[i];
+            if (L.pointCount <= 0) continue;
+            float minDist = 1e9f;
+            for (int j = 0; j < L.pointCount; ++j) {
+                const float d = Len(Sub(L.points[j], in.player));
+                if (d < minDist) minDist = d;
+            }
+            if (minDist <= L.hitHalf * settings.hitScale + kUPlayerHalf + 1.25f) {
+                ++closeThreatLanes;
+                estThreatDmg += (L.damageEstimate > 0.f ? L.damageEstimate : 40.f);
+            }
+        }
+        bool inActiveZone = false;
+        for (int i = 0; i < g_map.zoneCount; ++i) {
+            const ZoneThreat& z = g_map.zones[i];
+            if (z.active && Len(Sub(z.pos, in.player)) <= z.radius + kUPlayerHalf + 0.5f) {
+                inActiveZone = true;
+                break;
+            }
+        }
+        const float dmgThreshold = maxHp > 0 ? (std::max)(80.f, static_cast<float>(maxHp) * 0.25f) : 120.f;
+        const bool heavyDamage = in.playerOnHazard || inActiveZone
+            || closeThreatLanes >= 3 || estThreatDmg >= dmgThreshold;
+        if (!heavyDamage) {
+            g_commitment.Reset();
+            g_udExposed.store(false, std::memory_order_relaxed);
+            g_udStandClr.store(1e9f, std::memory_order_relaxed);
+            g_udMoveVx.store(0.f, std::memory_order_relaxed);
+            g_udMoveVy.store(0.f, std::memory_order_relaxed);
+            g_udSafetyTick.fetch_add(1, std::memory_order_relaxed);
+            PublishMinimal(Decision::NoThreat, in.player);
+            return;
+        }
+    }
+
     if (navHandoff.solve || groupChanged || steerChanged) {
         PhaseTimer _p(DiagTiming::Game().liveSolve);
         Solver::Solve(in, b, goal, routeForSolve, proposedState, g_solve, timedForSolve, &g_sharedTemporalCtx);
@@ -2108,13 +2154,20 @@ void Tick(void* player, float px, float py, float dt)
 
     // ── Last-resort signal for AutoNexus (plan 77) ───────────────────────────
     // "Exposed" = the solve gave up (Fallback/Surrounded) AND the stand is
-    // actually covered (clearance ≤ latency pad) — the reachable disk is fully
-    // dangerous, exactly when the nexus is the correct backstop. Safe/Hold mean
-    // udodge placed or kept the player on a provably-safe cell, so the nexus must
-    // NOT fire on udodge's own transient re-steer.
-    const bool udExposed = (g_solve.kind == Solver::SolveKind::Fallback ||
-                            g_solve.kind == Solver::SolveKind::Surrounded)
-                           && standClr <= kULatencyPad;
+    // actually covered (clearance <= latency pad), OR the player is trapped on
+    // damaging/flipped ground with no safe walkable escape tile.
+    const int curTx = static_cast<int>(std::floor(px));
+    const int curTy = static_cast<int>(std::floor(py));
+    const bool onDamagingTile = in.playerOnHazard || WorldTAB::GetTileDamageLive(curTx, curTy) > 0;
+    bool trappedOnHazard = false;
+    if (onDamagingTile && (!g_solve.shouldMove || g_solve.kind == Solver::SolveKind::Surrounded)) {
+        trappedOnHazard = true;
+    }
+    if (trappedOnHazard) standClr = (std::min)(standClr, -1.f);
+    const bool udExposed = trappedOnHazard ||
+                           ((g_solve.kind == Solver::SolveKind::Fallback ||
+                             g_solve.kind == Solver::SolveKind::Surrounded)
+                            && standClr <= kULatencyPad);
     g_udStandClr.store(standClr, std::memory_order_relaxed);
     g_udExposed.store(udExposed, std::memory_order_relaxed);
     g_udSolveKind.store(static_cast<uint8_t>(g_solve.kind), std::memory_order_relaxed);

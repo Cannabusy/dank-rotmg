@@ -11,6 +11,7 @@
 #include "core/runtime/InputFocus.h"
 #include "features/combat/autoaim/shoot/ShootRuntime.h"
 #include "game/objects/GameObjects.h"
+#include "gui/tabs/WorldTAB.h"
 #include "BootGate.h"
 #include "DangerPlanner.h"
 #include "DiagTiming.h"
@@ -26,6 +27,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -266,11 +268,16 @@ static void GameThreadTickBody()
 {
     static bool s_wasFiring = false;
     if (FeatureState::GetInSafeZone()) {
-        if (s_wasFiring) {
-            s_wasFiring = false;
-            SendCleanMouseRelease();
+        char mapName[64] = {};
+        const bool inGuildHall = WorldTAB::ReadMapName(mapName, sizeof(mapName))
+            && std::strstr(mapName, "Guild Hall") != nullptr;
+        if (!inGuildHall) {
+            if (s_wasFiring) {
+                s_wasFiring = false;
+                SendCleanMouseRelease();
+            }
+            return;
         }
-        return;
     }
     LiveWorld world;
     const AutoFireDecision::Block block = AutoFireDecision::ScriptStep(s_mapWatch, world, GetTickCount64());
