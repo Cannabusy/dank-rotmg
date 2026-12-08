@@ -149,6 +149,8 @@ namespace {
             FH_INT("tileIndicatorRadius",       TestTAB::SetTileIndicatorRadius),
             FH_BOOL("inSafeZone", FeatureState::SetInSafeZone),
             FH_TEXT("useSlotTargeted", FeatureState::SetPendingUseSlot),
+            FH("antiDebuffMask1", FeatureState::SetAntiDebuffMask1(static_cast<uint32_t>(std::strtoul(f.value, nullptr, 10)))),
+            FH("antiDebuffMask2", FeatureState::SetAntiDebuffMask2(static_cast<uint32_t>(std::strtoul(f.value, nullptr, 10)))),
             FH_BOOL("bagLooterEnabled", BagLooter::SetEnabled),
             FH_FLOAT("bagLooterMaxDist", BagLooter::SetMaxWalkDistance),
             FH("killauraEnabled",        KillAura::SetEnabled(f.Bool())),

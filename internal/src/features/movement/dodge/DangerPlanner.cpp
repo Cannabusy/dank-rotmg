@@ -958,6 +958,13 @@ void __fastcall Detour_AppEngineUpdate(void* __this, void* method)
     const bool diagOn = DiagTiming::On();
     const double t0 = diagOn ? DiagTiming::NowMs() : 0.0;
     if (s_origUpdate) s_origUpdate(__this, method);
+    const uint32_t m1 = FeatureState::GetAntiDebuffMask1();
+    const uint32_t m2 = FeatureState::GetAntiDebuffMask2();
+    if ((m1 | m2) != 0) {
+        if (void* local = GameState::GetLocalPtr()) {
+            RuntimeOffsets::TryClearMapObjectConditions(local, m1, m2);
+        }
+    }
     const double t1 = diagOn ? DiagTiming::NowMs() : 0.0;
     DodgeTickGuarded();
     if (diagOn) DiagAfterUpdate(t0, t1, DiagTiming::NowMs());

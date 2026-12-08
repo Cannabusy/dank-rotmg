@@ -101,4 +101,9 @@ void    SetInSafeZone(bool safe);
 void    SetPendingUseSlot(const char* spec);
 bool    ConsumePendingUseSlot(int& outSlot, float& outX, float& outY);
 
+uint32_t GetAntiDebuffMask1();
+void     SetAntiDebuffMask1(uint32_t mask);
+uint32_t GetAntiDebuffMask2();
+void     SetAntiDebuffMask2(uint32_t mask);
+
 } // namespace FeatureState

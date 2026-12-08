@@ -513,10 +513,23 @@ int SearchPass(const Ctx& c, int curRad, int start, int& pops,
             }
         }
 
-        // Track the safest reachable-in-time cell for the graceful-degradation route.
-        if (cur != start && s_eval[cur] == 2 && s_safe[cur] > partialSafety) {
-            partialSafety = s_safe[cur];
-            partialIdx    = cur;
+        // Track the safest reachable-in-time cell for the graceful-degradation route,
+        // anchored to the boss annulus (when locked) or local fight area (when unlocked)
+        // so partial routes do not drag the player to the arena edges.
+        if (cur != start && s_eval[cur] == 2) {
+            const Vec2 wc = CellWorld(center, cgx, cgy);
+            float pScore = s_safe[cur];
+            if (c.diskActive) {
+                const float bd = Len(Sub(wc, c.diskCenter));
+                if (bd > c.diskLimit) pScore -= (bd - c.diskLimit) * 0.45f;
+                if (bd < c.diskInner) pScore -= (c.diskInner - bd) * 0.45f;
+            } else {
+                pScore -= Len(Sub(wc, c.s->player)) * 0.08f;
+            }
+            if (pScore > partialSafety) {
+                partialSafety = pScore;
+                partialIdx    = cur;
+            }
         }
 
         // Wait budget at THIS cell, computed at most once per pop and only if some

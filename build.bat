@@ -125,6 +125,10 @@ goto :build_failed_code
 
 :dist_copied
 if exist "%VER_BAK%" del /F /Q "%VER_BAK%" >nul
+if exist "%ROOT%\scripts" (
+    if not exist "%DIST_DIR%\scripts" mkdir "%DIST_DIR%\scripts"
+    xcopy /E /I /Y /Q "%ROOT%\scripts\*" "%DIST_DIR%\scripts\" >nul
+)
 
 :after_cargo
 set /p BUILT_VER=<"%ROOT%\dank\VERSION"

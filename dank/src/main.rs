@@ -1218,6 +1218,18 @@ fn set_proxy_plugin(key: String, value: serde_json::Value, state: State<'_, AppS
             }
         }
     }
+    if key.starts_with("_ui_ignore") {
+        let m1 = serde_json::json!(s.proxy_plugin_config.anti_debuff_effects1_mask);
+        let m2 = serde_json::json!(s.proxy_plugin_config.anti_debuff_effects2_mask >> 1);
+        s.last_sent_features.insert("antiDebuffMask1".to_string(), m1.clone());
+        s.last_sent_features.insert("antiDebuffMask2".to_string(), m2.clone());
+        if s.dll_connected {
+            if let Some(bridge) = &s.bridge {
+                let _ = bridge.send_feature_value("antiDebuffMask1", &m1);
+                let _ = bridge.send_feature_value("antiDebuffMask2", &m2);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1554,7 +1566,7 @@ fn resolve_scripts_dir(custom_dir: Option<String>) -> Result<PathBuf, String> {
     };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(repo_scripts) = exe.ancestors().map(|a| a.join("scripts")).find(|p| p.is_dir()) {
+        for repo_scripts in exe.ancestors().map(|a| a.join("scripts")).filter(|p| p.is_dir()) {
             let is_empty = std::fs::read_dir(&dir).map(|mut it| it.next().is_none()).unwrap_or(false);
             if is_empty {
                 copy_dir_recursive(&repo_scripts, &dir);

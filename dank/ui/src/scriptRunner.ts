@@ -782,9 +782,17 @@ async function loadModuleTree(
   let transformed = source
     .replace(/import\s+\{([^}]+)\}\s+from\s+['"]@dankrealm\/sdk['"];?/g, "const {$1} = __DANK_SDK__;")
     .replace(/import\s+\{([^}]+)\}\s+from\s+['"]@realmengine\/sdk['"];?/g, "const {$1} = __RE_SDK__;")
-    .replace(/import\s+([A-Za-z_$][\w$]*)\s+from\s+['"](\.[^'"]+)['"];?/g, (_m, binding, spec) => {
+    .replace(/import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+['"](\.[^'"]+)['"];?/g, (_m, binding, spec) => {
       importDecls.push({ binding, spec });
       return `const ${binding} = __IMPORTS__[${JSON.stringify(spec)}];`;
+    })
+    .replace(/import\s+\{([^}]+)\}\s+from\s+['"](\.[^'"]+)['"];?/g, (_m, bindings, spec) => {
+      importDecls.push({ binding: bindings, spec });
+      return `const {${bindings}} = __IMPORTS__[${JSON.stringify(spec)}];`;
+    })
+    .replace(/import\s+([A-Za-z_$][\w$]*)\s+from\s+['"](\.[^'"]+)['"];?/g, (_m, binding, spec) => {
+      importDecls.push({ binding, spec });
+      return `const ${binding} = (__IMPORTS__[${JSON.stringify(spec)}]?.default ?? __IMPORTS__[${JSON.stringify(spec)}]);`;
     })
     .replace(/export\s+default\s+(?:async\s+)?class\s+([A-Za-z_$][\w$]*)/g, "class $1")
     .replace(/export\s+default\s+(async\s+)?function\s+([A-Za-z_$][\w$]*)/g, "$1function $2")
@@ -794,13 +802,15 @@ async function loadModuleTree(
   if (defaultNamedMatch) {
     transformed += `\n__EXPORTS__.default = ${defaultNamedMatch[1]};`;
   }
-  transformed = transformed.replace(/export\s+(const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g, "$1 $2; __EXPORTS__.$2 = $2;");
+  transformed = transformed
+    .replace(/export\s+async\s+function\s+([A-Za-z_$][\w$]*)/g, "async function $1; __EXPORTS__.$1 = $1;")
+    .replace(/export\s+(const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g, "$1 $2; __EXPORTS__.$2 = $2;");
 
   const importsObj: Record<string, any> = {};
   for (const dep of importDecls) {
     const depPath = resolveRelPath(norm, dep.spec);
     const depExports = await loadModuleTree(depPath, scriptsDir, Dank, RealmEngine, cache);
-    importsObj[dep.spec] = depExports.default ?? depExports;
+    importsObj[dep.spec] = depExports;
   }
 
   const exportsObj: Record<string, any> = {};

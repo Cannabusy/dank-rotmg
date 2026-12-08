@@ -40,6 +40,8 @@ static std::atomic<int32_t> s_featClientDefense{static_cast<int32_t>(0x80000000u
 // Total SPD stat (base + bonus) pushed from the client's NEWTICK — server-
 // authoritative, name/offset independent. -1 = unset (DLL uses its own fallback).
 static std::atomic<int32_t> s_featClientSpeed{-1};
+static std::atomic<uint32_t> s_featAntiDebuffMask1{0};
+static std::atomic<uint32_t> s_featAntiDebuffMask2{0};
 
 namespace FeatureState {
 
@@ -154,5 +156,10 @@ bool ConsumePendingUseSlot(int& outSlot, float& outX, float& outY)
     outY = s_pendingUseSlotY.load(std::memory_order_relaxed);
     return true;
 }
+
+uint32_t GetAntiDebuffMask1()              { return s_featAntiDebuffMask1.load(std::memory_order_relaxed); }
+void     SetAntiDebuffMask1(uint32_t mask) { s_featAntiDebuffMask1.store(mask, std::memory_order_relaxed); }
+uint32_t GetAntiDebuffMask2()              { return s_featAntiDebuffMask2.load(std::memory_order_relaxed); }
+void     SetAntiDebuffMask2(uint32_t mask) { s_featAntiDebuffMask2.store(mask, std::memory_order_relaxed); }
 
 } // namespace FeatureState

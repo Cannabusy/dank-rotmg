@@ -1620,7 +1620,8 @@ impl ProxySession {
             || self.plugin_config.anti_lag_enabled
             || self.pending_antilag_refresh
             || self.plugin_config.big_portals
-            || self.plugin_config.big_loot_bags;
+            || self.plugin_config.big_loot_bags
+            || self.plugin_config.suppress_player_hit;
         if !needs_stat_rewrite {
             return None;
         }
@@ -1750,7 +1751,10 @@ impl ProxySession {
             if did_modify { modified = true; }
         }
 
-        if self.pending_antilag_refresh {
+        let need_hitless_sync = self.plugin_config.suppress_player_hit
+            && self.player.object_id > 0
+            && !seen_ids.contains(&self.player.object_id);
+        if self.pending_antilag_refresh || need_hitless_sync {
             let cfg = &self.plugin_config;
             let write_size_entry = |out: &mut PacketWriter, oid: i32, x: f32, y: f32, sz: i32| {
                 out.write_compressed_int(oid);
@@ -1763,12 +1767,34 @@ impl ProxySession {
             };
 
             if self.player.object_id > 0 && !seen_ids.contains(&self.player.object_id) {
-                let sz = if cfg.anti_lag_enabled { cfg.local_player_size } else { 100 };
-                write_size_entry(&mut sw, self.player.object_id, self.player.x, self.player.y, sz);
+                let mut stat_count = 0i32;
+                if self.pending_antilag_refresh { stat_count += 1; }
+                if need_hitless_sync { stat_count += 2; }
+                sw.write_compressed_int(self.player.object_id);
+                sw.write_float(self.player.x);
+                sw.write_float(self.player.y);
+                sw.write_compressed_int(stat_count);
+                if self.pending_antilag_refresh {
+                    let sz = if cfg.anti_lag_enabled { cfg.local_player_size } else { 100 };
+                    sw.write_byte(STAT_SIZE);
+                    sw.write_compressed_int(sz);
+                    sw.write_compressed_int(0);
+                }
+                if need_hitless_sync {
+                    let eff1 = (self.player.effects & !cfg.anti_debuff_effects1_mask) as i32;
+                    let eff2 = (self.player.effects2 & !cfg.anti_debuff_effects2_mask) as i32;
+                    sw.write_byte(STAT_EFFECTS);
+                    sw.write_compressed_int(eff1);
+                    sw.write_compressed_int(0);
+                    sw.write_byte(STAT_EFFECTS2);
+                    sw.write_compressed_int(eff2);
+                    sw.write_compressed_int(0);
+                }
                 total_count += 1;
                 modified = true;
             }
 
+            if self.pending_antilag_refresh {
             for ent in self.entities.values() {
                 if ent.object_id == self.player.object_id || seen_ids.contains(&ent.object_id) {
                     continue;
@@ -1812,6 +1838,7 @@ impl ProxySession {
                     total_count += 1;
                     modified = true;
                 }
+            }
             }
         }
 
@@ -2738,6 +2765,14 @@ impl ProxySession {
         if let Some((prev_mp, prev_item, sent_at)) = self.last_ability_cast {
             if prev_item == item_id {
                 if self.player.mp < prev_mp {
+                    if let Some(prev_ok) = self.last_ability_succeeded_at {
+                        let actual_cd = sent_at.saturating_duration_since(prev_ok).as_millis();
+                        if let Some(cd_entry) = self.ability_learned_cooldown_ms.get_mut(&item_id) {
+                            if actual_cd < *cd_entry {
+                                *cd_entry = actual_cd;
+                            }
+                        }
+                    }
                     self.last_ability_succeeded_at = Some(now);
                     self.last_ability_cast = None;
                     if let Some(entry) = self.ability_learned_min_mp.get_mut(&item_id) {
@@ -2746,25 +2781,30 @@ impl ProxySession {
                         }
                     }
                 } else if now.duration_since(sent_at).as_millis() >= 600 {
-                    let elapsed_from_success = self
-                        .last_ability_succeeded_at
-                        .map(|t| sent_at.saturating_duration_since(t).as_millis());
-                    if let Some(since_ok) = elapsed_from_success.filter(|&ms| ms < 10_000) {
-                        // Failed soon after a successful cast -> item cooldown rejection
-                        let learned_cd = (since_ok + 500).clamp(1500, 10_000);
-                        let cd_entry = self.ability_learned_cooldown_ms.entry(item_id).or_insert(0);
-                        if learned_cd > *cd_entry {
-                            *cd_entry = learned_cd;
-                        }
-                    } else if prev_mp < self.player.max_mp {
-                        // Failed without a recent cast while below max MP -> insufficient MP
-                        let next_min = (prev_mp + 1).min(self.player.max_mp);
-                        let mp_entry = self.ability_learned_min_mp.entry(item_id).or_insert(0);
-                        if next_min > *mp_entry {
-                            *mp_entry = next_min;
+                    let debuffed = (self.player.effects & 0x0000_0008) != 0 // Quiet
+                        || (self.player.effects2 & 0x0001_0000) != 0; // Silenced
+                    if !debuffed {
+                        let elapsed_from_success = self
+                            .last_ability_succeeded_at
+                            .map(|t| sent_at.saturating_duration_since(t).as_millis());
+                        if let Some(since_ok) = elapsed_from_success.filter(|&ms| ms < 10_000) {
+                            // Failed soon after a successful cast -> item cooldown rejection
+                            let learned_cd = (since_ok + 350).clamp(1000, 6_500);
+                            let cd_entry = self.ability_learned_cooldown_ms.entry(item_id).or_insert(0);
+                            if learned_cd > *cd_entry {
+                                *cd_entry = learned_cd;
+                            }
+                        } else if prev_mp < self.player.max_mp {
+                            // Failed without a recent cast while below max MP -> insufficient MP
+                            let next_min = (prev_mp + 1).min(self.player.max_mp);
+                            let mp_entry = self.ability_learned_min_mp.entry(item_id).or_insert(0);
+                            if next_min > *mp_entry {
+                                *mp_entry = next_min;
+                            }
                         }
                     }
-                    failed_backoff_ms = 2500;
+                    self.last_ability_cast = None;
+                    failed_backoff_ms = 1200;
                 }
             } else {
                 self.last_ability_cast = None;
@@ -3051,7 +3091,10 @@ impl ProxySession {
         }
 
         let rtt_ms = crate::proxy::last_rtt_ms_opt().unwrap_or(crate::intelligence::LOOT_RTT_FALLBACK_MS as u32) as u64;
-        let min_loot_ms = crate::intelligence::LootTransactionGate::effective_spacing_ms(rtt_ms, self.loot_sampler.next_f32()) as u128;
+        let mut min_loot_ms = crate::intelligence::LootTransactionGate::effective_spacing_ms(rtt_ms, self.loot_sampler.next_f32()) as u128;
+        if self.player.map_name.eq_ignore_ascii_case("Guild Hall") {
+            min_loot_ms = min_loot_ms.max(500);
+        }
         let gate_ready = self
             .last_loot_swap_at
             .map(|last| now.duration_since(last).as_millis() >= min_loot_ms)
@@ -3278,22 +3321,22 @@ impl ProxySession {
             }
         }
         // White-Bag / Needed Stat-Pot Rescue Swap (opt-in via swap_loot): if all slots are full
-        // and the drop is high-priority (>= 80), swap out the lowest-priority consumable/mark in inventory.
-        if self.plugin_config.swap_loot && loot_item_priority(bag_item, &self.plugin_config) >= 80 {
-            let mut rescue: Option<(u8, i32, i32)> = None;
+        // and the drop is non-potion high-priority loot (>= 80), ONLY swap out HP/MP potions
+        // from inventory — never swap out UT, ST, tiered gear, or other items.
+        if self.plugin_config.swap_loot
+            && !is_hp_consumable(bag_item)
+            && !is_mp_consumable(bag_item)
+            && loot_item_priority(bag_item, &self.plugin_config) >= 80
+        {
             for i in 0..8 {
                 let slot = 4 + i as i32;
                 let existing = self.player.inventory[i];
                 if existing <= 0 || self.pending_loot_dest.contains_key(&slot) {
                     continue;
                 }
-                let ep = loot_item_priority(existing, &self.plugin_config);
-                if ep <= 40 && rescue.is_none_or(|(rp, ..)| ep < rp) {
-                    rescue = Some((ep, slot, existing));
+                if is_hp_consumable(existing) || is_mp_consumable(existing) {
+                    return Some((slot, existing));
                 }
-            }
-            if let Some((_, rslot, rexisting)) = rescue {
-                return Some((rslot, rexisting));
             }
         }
         None
@@ -3315,11 +3358,10 @@ impl ProxySession {
                 };
             }
         }
-        // 2. Otherwise use an unlocked empty quickslot (not yet assigned to another pending item)
-        for (idx, &(qid, _qty)) in self.player.quick_slots.iter().enumerate() {
-            if idx == 2 && self.third_quickslot_locked {
-                continue;
-            }
+        // 2. Otherwise use an unlocked empty quickslot (slots 0..1 only; never blindly probe
+        // an empty 3rd quickslot since locked-slot swaps can trigger server rejections/DCs).
+        for idx in 0..2 {
+            let (qid, _qty) = self.player.quick_slots[idx];
             let qslot = 1_000_000 + idx as i32;
             let gated = !in_batch && self.loot_gate.locked_slots.contains(&qslot);
             if qid <= 0

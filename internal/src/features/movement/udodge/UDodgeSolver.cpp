@@ -813,7 +813,13 @@ void Solve(const MapInput& in, float moveBudgetTiles, const Goal& goal,
             const float r = std::min(d, b);
             const Vec2  target = Add(in.player, Mul(dir, r));
             const bool  walkable = CanOccupyAt(in, target);
-            if (walkable && OccupancyPathClear(in, in.player, target) &&
+            const float effSpeed = EffectiveStepSpeed(in, in.player, target);
+            const float targetTtd = Core::Temporal::TimeToDanger(ctx, in.player, effSpeed, target, 600.f);
+            // PathClear only checks kUDwellMs (200ms). If a projectile wall is closing
+            // in (< 380ms), do not blindly early-return on the 5Hz route — let the
+            // 32x4 reflex solver evaluate all directions with full durability scoring.
+            const bool routeWallImminent = (targetTtd < 380.f);
+            if (!routeWallImminent && walkable && OccupancyPathClear(in, in.player, target) &&
                 !Core::EnemyPathBlocked(in, in.player, target) &&  // enemy bodies, SWEPT (finding J)
                 Core::ZonePathClear(in, in.player, target) &&                     // active-zone hard floor, SWEPT (Temporal is lane-only)
                 Core::Temporal::PathClear(ctx, in.player, in.speed, target)) {   // immediate-step temporal floor

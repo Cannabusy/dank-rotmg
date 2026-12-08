@@ -234,7 +234,9 @@ public:
 
         if (lastSpawn > s_spawnAtLastPull) {
             s_dryPulls = 0;
-            s_dryExtraMs = 0;
+            // Decay extra delay gradually instead of wiping to 0 so slower-ROF
+            // weapons stay calibrated and do not dry-pull (phantom animation).
+            s_dryExtraMs = (s_dryExtraMs >= 10ULL) ? (s_dryExtraMs - 10ULL) : 0ULL;
         }
 
         const float dexPeriodMs = ReadDexCooldownMs(m_local, berserk, dazed);
@@ -252,7 +254,7 @@ public:
         if (lastSpawn > 0 && nowMs > lastSpawn && (nowMs - lastSpawn) < periodMs)
             return true;
         if (s_lastPullMs > 0 && nowMs > s_lastPullMs && (nowMs - s_lastPullMs) < periodMs)
-            return s_dryPulls < 3;
+            return true;
 
         if (!ShootRuntime::CallShootWithAngle(m_local, AutoAim::ShotAngleTo(px, py, tx, ty))) return false;
         const uint64_t spawnAfter = WeaponCalibrator::GetLastSpawnMs();
@@ -262,11 +264,11 @@ public:
         s_lastDazed = dazed;
         if (spawnAfter <= lastSpawn) {
             if (s_dryPulls < 10) ++s_dryPulls;
-            s_dryExtraMs = (std::min<ULONGLONG>)(240ULL, s_dryExtraMs + 30ULL);
-            return s_dryPulls < 3;
+            s_dryExtraMs = (std::min<ULONGLONG>)(320ULL, s_dryExtraMs + 30ULL);
+            return true;
         }
         s_dryPulls = 0;
-        s_dryExtraMs = 0;
+        s_dryExtraMs = (s_dryExtraMs >= 10ULL) ? (s_dryExtraMs - 10ULL) : 0ULL;
         s_scriptPulls.fetch_add(1, std::memory_order_relaxed);
         return true;
     }

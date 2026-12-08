@@ -1406,6 +1406,7 @@ bool MapObjectConditionsAreStasis(uint32_t word0, uint32_t word1)
 // is pinned and nothing of another class validates again. Returns: 1 = validated
 // array read, 0 = null array at this offset, -1 = not a conditions array / fault.
 static uintptr_t s_condArrayKlass = 0;   // game-update thread; a benign race at worst re-pins the same class
+static uint32_t  s_condLockedOff  = 0;   // 0 = not yet locked
 
 static int TryReadCondArrayAt(void* entity, uint32_t off, uint32_t* outW0, uint32_t* outW1)
 {
@@ -1433,6 +1434,32 @@ static int TryReadCondArrayAt(void* entity, uint32_t off, uint32_t* outW0, uint3
     }
 }
 
+static int TryClearCondArrayAt(void* entity, uint32_t off, uint32_t clearW0, uint32_t clearW1)
+{
+    __try {
+        uint8_t* ent = reinterpret_cast<uint8_t*>(entity);
+        void* arr = *reinterpret_cast<void**>(ent + off);
+        if (!arr)
+            return 0;
+        const uintptr_t a = reinterpret_cast<uintptr_t>(arr);
+        if (a < 0x10000 || a > 0x7FFFFFFFFFFFULL || (a & 7) != 0)
+            return -1;
+        uint8_t* ap = reinterpret_cast<uint8_t*>(arr);
+        const uintptr_t klass  = *reinterpret_cast<uintptr_t*>(ap + 0x00);
+        const uintptr_t bounds = *reinterpret_cast<uintptr_t*>(ap + 0x10);
+        const int32_t   maxLen = *reinterpret_cast<int32_t*>(ap + 0x18);
+        if (!RuntimeConditions::ArrayShapeOk(klass, bounds, maxLen, s_condArrayKlass))
+            return -1;
+        auto* data = reinterpret_cast<uint32_t*>(ap + 0x20);
+        data[0] &= ~clearW0;
+        data[1] &= ~clearW1;
+        if (s_condArrayKlass == 0) s_condArrayKlass = klass;
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 bool TryReadMapObjectConditions(void* mapObjectPtr, uint32_t* outWord0, uint32_t* outWord1)
 {
     if (outWord0) *outWord0 = 0;
@@ -1442,16 +1469,8 @@ bool TryReadMapObjectConditions(void* mapObjectPtr, uint32_t* outWord0, uint32_t
     if (MoConditions == 0)
         return false;
 
-    // Self-locate: once a candidate offset yields a validated conditions array on a
-    // live entity, lock it in for the rest of the session. `base` is the baked
-    // metadata offset, which the game's own condition checks use, so on a correct
-    // bake the first candidate validates on the first character read (the game never
-    // leaves the array null). Callers pass LKHPPBEGNOM instances only — the world
-    // dictionary is Dictionary<Int32, LKHPPBEGNOM> — so the offset is in bounds.
-    static uint32_t s_lockedOff = 0;   // 0 = not yet locked
-
-    if (s_lockedOff != 0) {
-        const int r = TryReadCondArrayAt(mapObjectPtr, s_lockedOff, outWord0, outWord1);
+    if (s_condLockedOff != 0) {
+        const int r = TryReadCondArrayAt(mapObjectPtr, s_condLockedOff, outWord0, outWord1);
         return r >= 0;   // null array at the right offset = "no conditions", still success
     }
 
@@ -1464,31 +1483,31 @@ bool TryReadMapObjectConditions(void* mapObjectPtr, uint32_t* outWord0, uint32_t
     for (int i = 0; i < 6; ++i) {
         const int r = TryReadCondArrayAt(mapObjectPtr, candidates[i], outWord0, outWord1);
         if (r == 1) {
-            s_lockedOff = candidates[i];
+            s_condLockedOff = candidates[i];
             DBG_FILE_LOG("[RuntimeOffsets] MoConditions self-located at 0x" << std::hex
                 << candidates[i] << " (name-resolved was 0x" << base << std::dec << ")");
             return true;
         }
     }
-    // No candidate validated on this entity (its array may just be null) — report
-    // "no conditions" without locking so a later entity with a live array decides.
-    //
-    // BUDGET (measured): locking only on r == 1 means a live, non-null conditions
-    // array is required to settle the offset. Most entities carry no conditions
-    // most of the time, so in practice this never locked at all — the trace showed
-    // zero "self-located" lines across a whole session — and every entity paid all
-    // six probes on every pass, forever. The probing is legacy self-heal; `base` is
-    // now the collector's exact-build offset. Spend a bounded number of attempts
-    // looking for a shifted layout, then settle on the baked value and stop.
     static int s_probeBudget = 256;
     if (s_probeBudget > 0 && --s_probeBudget == 0) {
-        s_lockedOff = base;
+        s_condLockedOff = base;
         DBG_FILE_LOG("[RuntimeOffsets] MoConditions probe budget spent — settling on "
                      "baked offset 0x" << std::hex << base << std::dec
                      << " (no shifted layout found; single read from here on)");
     }
     *outWord0 = *outWord1 = 0;
     return true;
+}
+
+bool TryClearMapObjectConditions(void* mapObjectPtr, uint32_t clearWord0, uint32_t clearWord1)
+{
+    if (!mapObjectPtr || (clearWord0 == 0 && clearWord1 == 0))
+        return false;
+    const uint32_t off = (s_condLockedOff != 0) ? s_condLockedOff : MoConditions;
+    if (off == 0)
+        return false;
+    return TryClearCondArrayAt(mapObjectPtr, off, clearWord0, clearWord1) >= 0;
 }
 
 void FormatMapObjectConditionMask(uint32_t word0, uint32_t word1, char* buf, size_t bufSize)

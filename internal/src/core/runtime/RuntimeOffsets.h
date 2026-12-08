@@ -239,6 +239,8 @@ namespace RuntimeOffsets {
 
     // Read conditions[0..1] from a MapObject* / Character* / Player* (SEH-safe). True if no AV.
     bool TryReadMapObjectConditions(void* mapObjectPtr, uint32_t* outWord0, uint32_t* outWord1);
+    // Clear condition bits in conditions[0..1] on a MapObject* / Player* (SEH-safe).
+    bool TryClearMapObjectConditions(void* mapObjectPtr, uint32_t clearWord0, uint32_t clearWord1);
     // Human-readable active effect names from the combined condition mask.
     void FormatMapObjectConditionMask(uint32_t word0, uint32_t word1, char* buf, size_t bufSize);
     // True if the entity cannot be damaged and should be skipped by auto-aim:
