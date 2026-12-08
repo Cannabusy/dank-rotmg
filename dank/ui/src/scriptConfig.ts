@@ -298,6 +298,8 @@ export function resolveScriptCapabilities(scriptId: string, scriptName: string, 
               fields: [
                 { key: "usePhasePrediction", label: "Enable boss phase prediction (hold counters/invuln)", type: "checkbox", defaultValue: true },
                 { key: "maxBagWaitMs", label: "Hold for nearby loot up to", type: "number", defaultValue: 3500, min: 500, max: 10000, step: 250, unit: "ms" },
+                { key: "autoDepositVault", label: "Deposit loot in Vault when inventory is low", type: "checkbox", defaultValue: true },
+                { key: "minFreeSlotsToVault", label: "Vault when free slots <=", type: "number", defaultValue: 2, min: 0, max: 16 },
               ],
             },
           ],

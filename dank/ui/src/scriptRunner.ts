@@ -134,13 +134,31 @@ function dist2d(ax: number, ay: number, bx: number, by: number): number {
   return Math.hypot(ax - bx, ay - by);
 }
 
+function bagRarityFromType(t: number): string {
+  if (t === 0x50c || t === 0x510) return "white";
+  if (t === 0x6ac || t === 0x6c0) return "red";
+  if (t === 0x50f || t === 0x6bf) return "orange";
+  if (t === 0x50e || t === 0x6bc) return "gold";
+  if (t === 0x50b || t === 0x6be) return "blue";
+  if (t === 1289 || t === 1725) return "cyan";
+  if (t === 1283 || t === 1722) return "purple";
+  return "brown";
+}
+
 function wrapEntity(e: ScriptEntityInfo, px: number, py: number) {
+  const slots = Array.isArray(e.bagSlots) ? e.bagSlots : [];
+  const items = slots
+    .map((id, idx) => ({ slotIndex: idx, objectType: id, id }))
+    .filter((it) => it.objectType > 0);
+  const name = e.name || `0x${e.objectType.toString(16)}`;
+  const isRealm = e.isPortal && /realm of the mad god|glowing realm|\brealm\b/i.test(name);
+  const invulnOrStasis = (e.effects & (0x0180_0000 | 0x0020_0000)) !== 0;
   return {
     id: e.objectId,
     objectId: e.objectId,
     type: e.objectType,
     objectType: e.objectType,
-    name: e.name || `0x${e.objectType.toString(16)}`,
+    name,
     x: e.x,
     y: e.y,
     position: { x: e.x, y: e.y },
@@ -148,8 +166,12 @@ function wrapEntity(e: ScriptEntityInfo, px: number, py: number) {
     maxHp: e.maxHp,
     isPlayer: e.isPlayer,
     isPortal: e.isPortal,
+    isRealm,
+    isTargetable: !e.isPlayer && !e.isPortal && e.maxHp > 0 && e.hp > 0 && !invulnOrStasis,
     effects: e.effects,
-    bagSlots: e.bagSlots,
+    bagSlots: slots,
+    items,
+    rarity: bagRarityFromType(e.objectType),
     distance: dist2d(px, py, e.x, e.y),
   };
 }
@@ -279,6 +301,15 @@ export function createDankRuntime(
       mpPotCount: (includeInv = true) => countConsumables(getSnap().player, MP_CONSUMABLE_IDS, includeInv),
       hpPotSpace: () => countConsumableQuickslotSpace(getSnap().player, HP_CONSUMABLE_IDS),
       mpPotSpace: () => countConsumableQuickslotSpace(getSnap().player, MP_CONSUMABLE_IDS),
+      freeInvSlots: () => {
+        const p = getSnap().player;
+        if (!p) return 8;
+        let free = (p.inventory ?? []).filter((id) => id <= 0).length;
+        if (p.hasBackpack) {
+          free += (p.backpack ?? []).slice(0, 8).filter((id) => id <= 0).length;
+        }
+        return free;
+      },
       isQuiet: () => ((getSnap().player?.effects ?? 0) & 0x0000_0002) !== 0,
       isSlowed: () => ((getSnap().player?.effects ?? 0) & 0x0000_0008) !== 0,
       isSick: () => ((getSnap().player?.effects ?? 0) & 0x0000_0010) !== 0,
@@ -625,6 +656,49 @@ export function createDankRuntime(
         return s.entities
           .filter((e) => !e.isPlayer && !e.isPortal && [0x50b, 0x6be, 0x50c, 0x510, 0x50e, 0x6bc, 0x50f, 0x6bf, 0x6ac, 0x6c0].includes(e.objectType))
           .map((e) => wrapEntity(e, px, py));
+      },
+    },
+    vault: {
+      hasDepositableItems: (keepPotions = true) => {
+        const p = getSnap().player;
+        if (!p) return false;
+        const isKeep = (id: number) => keepPotions && (HP_CONSUMABLE_IDS.has(id) || MP_CONSUMABLE_IDS.has(id));
+        const inv = p.inventory ?? [];
+        if (inv.some((id) => id > 0 && !isKeep(id))) return true;
+        if (p.hasBackpack && (p.backpack ?? []).some((id) => id > 0 && !isKeep(id))) return true;
+        return false;
+      },
+      depositOne: (keepPotions = true) => {
+        const s = getSnap();
+        const p = s.player;
+        if (!p) return { status: "wait" };
+        const isKeep = (id: number) => keepPotions && (HP_CONSUMABLE_IDS.has(id) || MP_CONSUMABLE_IDS.has(id));
+        let srcSlot = -1;
+        let itemId = -1;
+        const inv = p.inventory ?? [];
+        for (let i = 0; i < inv.length; i++) {
+          if (inv[i] > 0 && !isKeep(inv[i])) { srcSlot = 4 + i; itemId = inv[i]; break; }
+        }
+        if (srcSlot < 0 && p.hasBackpack) {
+          const bp = p.backpack ?? [];
+          for (let i = 0; i < bp.length; i++) {
+            if (bp[i] > 0 && !isKeep(bp[i])) { srcSlot = 12 + i; itemId = bp[i]; break; }
+          }
+        }
+        if (srcSlot < 0 || itemId <= 0) return { status: "done" };
+        const chests = s.entities
+          .filter((e) => !e.isPlayer && !e.isPortal && (e.objectType === 0x0504 || /vault/i.test(e.name)) && e.bagSlots.some((id) => id <= 0))
+          .map((e) => ({ e, dist: dist2d(p.x, p.y, e.x, e.y), slot: e.bagSlots.findIndex((id) => id <= 0) }))
+          .filter((c) => c.slot >= 0)
+          .sort((a, b) => a.dist - b.dist);
+        if (chests.length === 0) return { status: "full" };
+        const target = chests[0];
+        if (target.dist > 1.2) {
+          safeWalkTo(target.e.x, target.e.y);
+          return { status: "walk", dist: target.dist };
+        }
+        safeCommand(`/vaultswap ${srcSlot} ${itemId} ${target.e.objectId} ${target.slot}`);
+        return { status: "swapped", itemId, srcSlot };
       },
     },
     ui: {

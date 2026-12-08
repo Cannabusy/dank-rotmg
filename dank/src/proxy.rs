@@ -1128,6 +1128,32 @@ async fn handle_client_chat_cmd(
                     let pkt = send_local(session, &format!("Backpack organizer: moved {moved} item(s) to backpack."));
                     return client_write.write_all(&pkt).await.is_ok();
                 }
+                "/vaultswap" => {
+                    if !session.player.map_name.eq_ignore_ascii_case("Vault") {
+                        return true;
+                    }
+                    let parts: Vec<i32> = arg.split_whitespace().filter_map(|t| t.parse::<i32>().ok()).collect();
+                    if parts.len() == 4 {
+                        let (src_slot, item_id, chest_id, chest_slot) = (parts[0], parts[1], parts[2], parts[3]);
+                        let req = crate::packet_parser::LootSwapRequest {
+                            x: session.player.x,
+                            y: session.player.y,
+                            bag_id: session.player.object_id,
+                            bag_slot: src_slot,
+                            bag_item: item_id,
+                            dest_slot: chest_slot,
+                            dest_item: -1,
+                            tick_id: 0,
+                        };
+                        let mut guard = c2s_shared.lock().await;
+                        if let Some(pkt) = guard.1.build_inventory_swap_packet(&req, chest_id) {
+                            if guard.0.write_all(&pkt).await.is_err() {
+                                return false;
+                            }
+                        }
+                    }
+                    return true;
+                }
                 "/enterid" => {
                     if let Ok(oid) = arg.parse::<i32>() {
                         let mut guard = c2s_shared.lock().await;

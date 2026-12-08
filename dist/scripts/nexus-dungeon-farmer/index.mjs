@@ -46,6 +46,8 @@ export default class NexusDungeonFarmer {
       ghallRestockCooldownSec: Number(g("ghallRestockCooldownSec", 60)),
       usePhasePrediction: g("usePhasePrediction", true),
       maxBagWaitMs: Number(g("maxBagWaitMs", 3500)),
+      autoDepositVault: g("autoDepositVault", true),
+      minFreeSlotsToVault: Number(g("minFreeSlotsToVault", 2)),
     };
   }
 
@@ -79,6 +81,8 @@ export default class NexusDungeonFarmer {
     if (Dank.world.isGuildHall()) {
       this.ghallState.enteredAt = now;
       this.ghallState.saidPotsAt = 0;
+    } else if (Dank.world.isVault()) {
+      this.vaultState = { enteredAt: now, lastCooldownAt: this.vaultState?.lastCooldownAt ?? 0 };
     } else if (!Dank.world.inSafeZone()) {
       this.dungeonState = {
         enteredAt: now,
@@ -112,7 +116,20 @@ export default class NexusDungeonFarmer {
       this.nexusAnchor = { x: Dank.self.x, y: Dank.self.y };
     }
 
-    // 1. Check Guild Hall pot restock loop first
+    // 1. Check Vault deposit loop if inventory is low on free space
+    const vaultCdMs = 30_000;
+    const vaultLast = this.vaultState?.lastCooldownAt ?? 0;
+    if (this.cfg.autoDepositVault && Dank.self.freeInvSlots() <= this.cfg.minFreeSlotsToVault && Dank.vault.hasDepositableItems(true) && now - vaultLast >= vaultCdMs) {
+      const vaultPortal = Dank.world.portals().find((p) => /\bvault\b/i.test(p.name));
+      if (vaultPortal) {
+        this.state = "VAULT_ENTERING";
+        Dank.ui.status(`Inventory low (${Dank.self.freeInvSlots()} free) -> Vault`);
+        Dank.nav.walkAndEnter(vaultPortal);
+        return 250;
+      }
+    }
+
+    // 2. Check Guild Hall pot restock loop
     const cdMs = Math.max(15, this.cfg.ghallRestockCooldownSec) * 1000;
     if (this.needsPotRestock() && now - this.ghallState.lastCooldownAt >= cdMs) {
       const ghallPortal = Dank.world.portals().find((p) => /guild hall/i.test(p.name));
@@ -203,6 +220,38 @@ export default class NexusDungeonFarmer {
       `Guild Hall restock: HP=${Dank.self.hpPotCount()}/${this.cfg.targetHpPots} MP=${Dank.self.mpPotCount()}/${this.cfg.targetMpPots}`,
     );
     return 180;
+  }
+
+  handleVault() {
+    const now = Date.now();
+    this.state = "VAULT_DEPOSIT";
+    this.resetCombatOverrides();
+    if (!this.vaultState) this.vaultState = { enteredAt: now, lastCooldownAt: 0 };
+
+    if (now - this.vaultState.enteredAt > 25000) {
+      this.vaultState.lastCooldownAt = now;
+      Dank.ui.log("[vault] Deposit timeout -> returning to Nexus");
+      Dank.chat.command("/nexus");
+      return 450;
+    }
+
+    const res = Dank.vault.depositOne(true);
+    if (res.status === "done" || res.status === "full") {
+      this.vaultState.lastCooldownAt = now;
+      Dank.ui.log(res.status === "full" ? "[vault] Vault chests full -> returning to Nexus" : "[vault] Finished depositing loot -> returning to Nexus");
+      Dank.chat.command("/nexus");
+      return 450;
+    }
+    if (res.status === "walk") {
+      Dank.ui.status(`Vault: walking to chest (${Number(res.dist ?? 0).toFixed(1)}t)`);
+      return 140;
+    }
+    if (res.status === "swapped") {
+      Dank.ui.status(`Vault: storing item #${res.itemId}...`);
+      return 550;
+    }
+    Dank.ui.status("Vault: waiting for chest data...");
+    return 200;
   }
 
   handleDungeon() {
@@ -318,6 +367,9 @@ export default class NexusDungeonFarmer {
     }
     if (Dank.world.isGuildHall()) {
       return this.handleGuildHall();
+    }
+    if (Dank.world.isVault()) {
+      return this.handleVault();
     }
     if (Dank.world.inSafeZone()) {
       this.resetCombatOverrides();
