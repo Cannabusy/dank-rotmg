@@ -1553,6 +1553,8 @@ fn process_server_events(
                 let _ = app.emit("realm-heroes-left", serde_json::Value::Null);
                 if let Some(state) = app.try_state::<AppState>() {
                     let mut s = state.inner.lock().unwrap();
+                    s.script_map_width = *width;
+                    s.script_map_height = *height;
                     s.force_clear_walk_goal();
                     s.script_recent_texts.clear();
                 }

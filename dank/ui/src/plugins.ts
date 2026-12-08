@@ -180,7 +180,7 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
       { key: "_ui_minEnemyHpPct", label: "Minimum Enemy HP (%)", hint: "Configures Auto-Ability minimum enemy hp (%) rule.", type: "range", default: 0, min: 0, max: 100, step: 5, visibleWhen: { key: "_ui_abilityClassPreset", value: ["3", "4", "5"] } },
       { key: "_ui_minEnemyGroupSize", label: "Minimum Enemy Group Size", hint: "Reduces visual clutter and boosts FPS by adjusting minimum enemy group size.", type: "number", default: 0, min: 0, max: 20, step: 1, visibleWhen: { key: "_ui_abilityClassPreset", value: ["3", "4", "5"] } },
       { key: "_ui_skipScenery", label: "Skip walls / breakables", hint: "Configures Auto-Ability skip walls / breakables rule.", type: "boolean", default: true, visibleWhen: { key: "_ui_abilityClassPreset", value: ["3", "4", "5"] } },
-      { key: "_ui_ignoreCubes", label: "Friend of the Cubes (skip Cubes)", hint: "Strips Friend of the Cubes (skip Cubes) status effect bits client-side. Use when Friend of the Cubes (skip Cubes) disrupts movement or DPS.", type: "boolean", default: false, visibleWhen: { key: "_ui_abilityClassPreset", value: ["3", "4", "5"] } },
+      { key: "_ui_ignoreCubes", label: "Friend of the Cubes (skip Cubes)", hint: "Skips Cube enemies when targeting abilities to preserve the Friend of the Cubes fame bonus.", type: "boolean", default: false, visibleWhen: { key: "_ui_abilityClassPreset", value: ["3", "4", "5"] } },
       { key: "_ui_selfNeedsTarget", label: "Only with enemy in range", hint: "Configures only with enemy in range for auto-ability.", type: "boolean", default: true },
       { key: "_ui_autoDrinkMpAfterQuiet", label: "Auto drink MP after Quiet", hint: "Configures Auto-Ability auto drink mp after quiet rule.", type: "boolean", default: false },
       { key: "_ui_showAutoAbilityNotifs", label: "Show Auto Activation Notifications", hint: "Configures Auto-Ability show auto activation notifications rule.", type: "boolean", default: false },
@@ -544,6 +544,14 @@ export const PLUGIN_DEFINITIONS: PluginDef[] = [
     id: "ping-watcher", name: "Ping Watcher", category: "Debug", enabled: true, implType: "proxy",
     description: "Monitor live packet rate, DLL bridge status, and unresolved IL2CPP classes.",
     settings: [],
+  },
+  {
+    id: "quest-tracker", name: "Mission & Quest Tracker", category: "Utility", enabled: true, implType: "proxy",
+    description: "Track Normal, Seasonal (S32), and Crucible mission tree tasks, repeatable 18h cooldowns, and auto-detected dungeon/boss progress.",
+    settings: [
+      { key: "_ui_questAutoTrack", label: "Auto-track dungeon entries & boss kills", hint: "Automatically increments matching mission progress when you enter dungeons or defeat bosses.", type: "boolean", default: true },
+      { key: "_ui_questShowCard", label: "Show Mission Tracker card on Home", hint: "Displays the live Mission Tree & Event Quest tracker card on the Home tab.", type: "boolean", default: true },
+    ],
   },
 ];
 

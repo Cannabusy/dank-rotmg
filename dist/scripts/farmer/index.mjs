@@ -1011,6 +1011,12 @@ export default class Farmer {
       this.eventGoal = this.eventCandidates.filter(o => !this.shouldSkipRealmEnemy(o) && !this.finishedEvents.has(o.objectId) && this.canNavigate(o.position)
         && !RealmEngine.world.objects.isDead?.(o.objectId))
         .sort((a,b) => RealmEngine.self.distanceTo(a.position) - RealmEngine.self.distanceTo(b.position))[0] ?? null;
+      if (!this.eventGoal) {
+        const q = RealmEngine.world.objects.getQuestObject?.();
+        if (q && !this.shouldSkipRealmEnemy(q) && !this.finishedEvents.has(q.objectId) && this.canNavigate(q.position) && !RealmEngine.world.objects.isDead?.(q.objectId)) {
+          this.eventGoal = q;
+        }
+      }
       if (this.eventGoal) {
         this.eventHoldSince = null;
         this.eventArrived = RealmEngine.self.distanceTo(this.eventGoal.position) <= 12;
@@ -1041,8 +1047,15 @@ export default class Farmer {
       this.navigateToPosition(this.searchBeaconGoal.position);
       this.setStatus('Realm Farmer: searching other beacon areas for purple/white bosses');
     } else {
-      RealmEngine.dodge.clearWaypoint();
-      this.setStatus('Realm Farmer: waiting for purple/white boss markers');
+      const size = RealmEngine.world.getSize();
+      const center = { x: size.width / 2, y: size.height / 2 };
+      if (RealmEngine.self.distanceTo(center) > 24) {
+        this.navigateToPosition(center);
+        this.setStatus('Realm Farmer: patrolling toward Realm center for bosses');
+      } else {
+        RealmEngine.dodge.clearWaypoint();
+        this.setStatus('Realm Farmer: waiting for purple/white boss markers');
+      }
     }
   }
 

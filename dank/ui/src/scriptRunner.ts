@@ -47,6 +47,8 @@ export interface ScriptWorldSnapshot {
   inSafeZone: boolean;
   player: ScriptPlayerInfo | null;
   questObjectId: number | null;
+  mapWidth?: number;
+  mapHeight?: number;
   entities: ScriptEntityInfo[];
   recentTexts: ScriptChatMessage[];
 }
@@ -145,13 +147,23 @@ function bagRarityFromType(t: number): string {
   return "brown";
 }
 
-function wrapEntity(e: ScriptEntityInfo, px: number, py: number) {
+function wrapEntity(e: ScriptEntityInfo, px: number, py: number, questObjectId?: number | null) {
   const slots = Array.isArray(e.bagSlots) ? e.bagSlots : [];
   const items = slots
     .map((id, idx) => ({ slotIndex: idx, objectType: id, id }))
     .filter((it) => it.objectType > 0);
   const name = e.name || `0x${e.objectType.toString(16)}`;
-  const isRealm = e.isPortal && /realm of the mad god|glowing realm|\brealm\b/i.test(name);
+  const isRealm = e.isPortal && (
+    /realm of the mad god|glowing realm|\brealm\b|\(\d+\/85\)/i.test(name)
+    || e.objectType === 0x0704
+    || e.objectType === 0x070e
+    || /^(medusa|beholder|djinn|cyclops|ogre|spider|scorpion|lizard|blob|flayer|siren|leviathan|ent|lich|phoenix|sphinx|hermit|cube|skull|ghost|kraken|oryx)\b/i.test(name)
+  );
+  const isBeacon = !e.isPlayer && !e.isPortal && /beacon/i.test(name);
+  const isEventBoss = !e.isPlayer && !e.isPortal && e.maxHp > 0 && (
+    (questObjectId != null && e.objectId === questObjectId)
+    || e.maxHp >= 15000
+  );
   const invulnOrStasis = (e.effects & (0x0180_0000 | 0x0020_0000)) !== 0;
   return {
     id: e.objectId,
@@ -167,6 +179,9 @@ function wrapEntity(e: ScriptEntityInfo, px: number, py: number) {
     isPlayer: e.isPlayer,
     isPortal: e.isPortal,
     isRealm,
+    isEventBoss,
+    objectClass: isBeacon ? "Beacon" : undefined,
+    playerCount: 0,
     isTargetable: !e.isPlayer && !e.isPortal && e.maxHp > 0 && e.hp > 0 && !invulnOrStasis,
     effects: e.effects,
     bagSlots: slots,
@@ -349,8 +364,10 @@ export function createDankRuntime(
       isVault: () => (getSnap().player?.mapName ?? "").toLowerCase() === "vault",
       isGuildHall: () => (getSnap().player?.mapName ?? "").toLowerCase().replace(/[._]/g, " ").includes("guild hall"),
       isRealm: () => {
-        const m = (getSnap().player?.mapName ?? "").toLowerCase();
-        return m.includes("realm") || m === "oryx's castle";
+        const s = getSnap();
+        const m = (s.player?.mapName ?? "").toLowerCase();
+        if (m.includes("realm") || m === "oryx's castle") return true;
+        return !s.inSafeZone && (s.mapWidth ?? 0) >= 1024 && (s.mapHeight ?? 0) >= 1024;
       },
       portals: () => {
         const s = getSnap();
@@ -701,6 +718,37 @@ export function createDankRuntime(
         return { status: "swapped", itemId, srcSlot };
       },
     },
+    missions: {
+      getAll: () => {
+        try {
+          const raw = localStorage.getItem("dank_mission_tracker_v1");
+          const parsed = raw ? JSON.parse(raw) : [];
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      },
+      getActive: (branchFilter = "All") => {
+        const list = Dank.missions.getAll();
+        return list.filter((m: any) => {
+          if (m.claimedAtMs != null) return false;
+          if ((m.progress ?? 0) >= (m.target ?? 1)) return false;
+          if (branchFilter && branchFilter !== "All" && m.branch !== branchFilter) return false;
+          return true;
+        });
+      },
+      getKeywords: (branchFilter = "All") => {
+        const active = Dank.missions.getActive(branchFilter);
+        const tokens: string[] = [];
+        for (const m of active) {
+          for (const tok of String(m.matchKeyword || "").split("|")) {
+            const t = tok.trim().toLowerCase();
+            if (t && !tokens.includes(t)) tokens.push(t);
+          }
+        }
+        return tokens;
+      },
+    },
     ui: {
       status: (msg: string) => cb.onStatus(String(msg)),
       log: (msg: string) => cb.onLog(String(msg)),
@@ -745,19 +793,22 @@ export function createDankRuntime(
     },
     world: {
       getName: Dank.world.map,
-      getSize: () => ({ width: 512, height: 512 }),
+      getSize: () => {
+        const s = getSnap();
+        return { width: s.mapWidth && s.mapWidth > 0 ? s.mapWidth : 2048, height: s.mapHeight && s.mapHeight > 0 ? s.mapHeight : 2048 };
+      },
       isNexus: Dank.world.isNexus,
       isRealm: Dank.world.isRealm,
       objects: {
         getAll: () => {
           const s = getSnap();
           const px = s.player?.x ?? 0, py = s.player?.y ?? 0;
-          return s.entities.map((e) => wrapEntity(e, px, py));
+          return s.entities.map((e) => wrapEntity(e, px, py, s.questObjectId));
         },
         getById: (id: number) => {
           const s = getSnap();
           const e = s.entities.find((x) => x.objectId === id);
-          return e ? wrapEntity(e, s.player?.x ?? 0, s.player?.y ?? 0) : null;
+          return e ? wrapEntity(e, s.player?.x ?? 0, s.player?.y ?? 0, s.questObjectId) : null;
         },
         getOpenPortals: Dank.world.portals,
         getBeacons: Dank.world.beacons,
@@ -1022,19 +1073,45 @@ export async function runDankScript(
       if (typeof instance.onStart === "function") {
         await instance.onStart(Dank);
       }
+      let consecutiveErrors = 0;
+      let offlineSince = 0;
+      let offlineWarned = false;
       while (!signal.aborted) {
         await refreshSnap();
+        if (!snap.player || !snap.dllConnected) {
+          if (!offlineSince) offlineSince = Date.now();
+          if (!offlineWarned && Date.now() - offlineSince >= 6000) {
+            offlineWarned = true;
+            const reason = !snap.dllConnected ? "DLL bridge offline" : "Waiting for character snapshot";
+            cb.onLog(`[recovery] ${reason} — pausing ticks until reconnected...`);
+            cb.onStatus(`Paused: ${reason}...`);
+          }
+          await sleepAbortable(400, signal);
+          continue;
+        }
+        if (offlineWarned) {
+          cb.onLog("[recovery] Connection restored — resuming script.");
+        }
+        offlineSince = 0;
+        offlineWarned = false;
+
         const guardMsg = checkSafetyGuards();
         if (guardMsg) { cb.onLog(guardMsg); cb.onStatus(guardMsg); break; }
         _emitTickHooks(snap);
         let nextDelay = 100;
         try {
           const res = await tickFn(Dank, snap);
+          consecutiveErrors = 0;
           if (res === false) break;
           if (typeof res === "number" && res > 0) nextDelay = Math.max(50, res);
         } catch (err: any) {
-          cb.onLog(`[ERR] tick: ${err?.message ?? err}`);
-          break;
+          consecutiveErrors += 1;
+          cb.onLog(`[WARN] tick error (${consecutiveErrors}/5): ${err?.message ?? err}`);
+          if (consecutiveErrors >= 5) {
+            cb.onLog("[ERR] Too many consecutive tick errors — halting script.");
+            break;
+          }
+          nextDelay = 350;
         }
         await sleepAbortable(nextDelay, signal);
       }

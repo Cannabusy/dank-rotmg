@@ -93,6 +93,8 @@ pub struct Inner {
     pub recon_notify: std::sync::Arc<tokio::sync::Notify>,
     pub script_snapshot_active: bool,
     pub script_quest_id: Option<i32>,
+    pub script_map_width: i32,
+    pub script_map_height: i32,
     pub script_entities: Vec<ScriptEntityInfo>,
     pub script_recent_texts: Vec<ScriptChatMessage>,
 }
@@ -128,6 +130,8 @@ pub struct ScriptWorldSnapshot {
     pub in_safe_zone: bool,
     pub player: Option<packet_parser::PlayerState>,
     pub quest_object_id: Option<i32>,
+    pub map_width: i32,
+    pub map_height: i32,
     pub entities: Vec<ScriptEntityInfo>,
     pub recent_texts: Vec<ScriptChatMessage>,
 }
@@ -162,6 +166,8 @@ impl Default for Inner {
             recon_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
             script_snapshot_active: false,
             script_quest_id: None,
+            script_map_width: 2048,
+            script_map_height: 2048,
             script_entities: Vec::new(),
             script_recent_texts: Vec::new(),
         }
@@ -1053,6 +1059,8 @@ fn get_script_snapshot(state: State<'_, AppState>) -> ScriptWorldSnapshot {
         in_safe_zone,
         player: s.proxy_player.clone(),
         quest_object_id: s.script_quest_id,
+        map_width: s.script_map_width,
+        map_height: s.script_map_height,
         entities: s.script_entities.clone(),
         recent_texts: s.script_recent_texts.clone(),
     }
@@ -1585,6 +1593,33 @@ fn resolve_scripts_dir(custom_dir: Option<String>) -> Result<PathBuf, String> {
                     }
                 }
             }
+        }
+    }
+    // Always ensure the built-in Nexus Dungeon Farmer package is seeded regardless of launch path.
+    let ndf_dir = dir.join("nexus-dungeon-farmer");
+    let _ = std::fs::create_dir_all(&ndf_dir);
+    let ndf_files: [(&str, &str); 3] = [
+        ("realmengine.script.json", include_str!("../../scripts/nexus-dungeon-farmer/realmengine.script.json")),
+        ("index.mjs", include_str!("../../scripts/nexus-dungeon-farmer/index.mjs")),
+        ("dungeon-intelligence.mjs", include_str!("../../scripts/nexus-dungeon-farmer/dungeon-intelligence.mjs")),
+    ];
+    for (fname, content) in ndf_files {
+        let p = ndf_dir.join(fname);
+        if !p.exists() {
+            let _ = std::fs::write(&p, content);
+        }
+    }
+    // Always ensure the built-in Battlepass Farmer package is seeded regardless of launch path.
+    let bpf_dir = dir.join("battlepass-farmer");
+    let _ = std::fs::create_dir_all(&bpf_dir);
+    let bpf_files: [(&str, &str); 2] = [
+        ("realmengine.script.json", include_str!("../../scripts/battlepass-farmer/realmengine.script.json")),
+        ("index.mjs", include_str!("../../scripts/battlepass-farmer/index.mjs")),
+    ];
+    for (fname, content) in bpf_files {
+        let p = bpf_dir.join(fname);
+        if !p.exists() {
+            let _ = std::fs::write(&p, content);
         }
     }
     Ok(dir)

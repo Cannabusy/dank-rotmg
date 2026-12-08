@@ -3281,7 +3281,6 @@ impl ProxySession {
                         tick_id: self.last_tick_id,
                     });
                     if ok {
-                        used_inv_slots[i] = true;
                         if qslot == 1_000_002 && qitem <= 0 {
                             self.pending_quickslot2_swap_at = Some(now);
                         }

@@ -319,6 +319,7 @@ async function fetchGameBuild(): Promise<{ buildId: string; lastUpdated: string 
    ═══════════════════════════════════════════════════════════════════════════ */
 
 import { PLUGIN_DEFINITIONS, CATEGORIES, GUIDED_PLUGIN_IDS, EXPERT_PLUGIN_IDS, type PluginDef, type PluginSetting } from "./plugins";
+import { MissionTrackerCard } from "./MissionTrackerCard";
 import { runDankScript, DEFAULT_SCRIPT_SAFETY, type ScriptSafetyConfig } from "./scriptRunner";
 import {
   resolveScriptCapabilities,
@@ -841,7 +842,7 @@ export function HomeTab({
   selectedScript, scriptRunning, onRunScript, onStopScript, onOpenScripts,
   whiteBagCount, soulboundDmg, realmAlert, lootNotifs,
   bossPhaseAlert, realmTimeline, tinkererPots, autoCallPortals, setAutoCallPortals,
-  plugins, favorites, onTogglePlugin, defaultServer, onChangeDefaultServer, serverPingRollup, onClearCallouts,
+  plugins, favorites, onTogglePlugin, defaultServer, onChangeDefaultServer, serverPingRollup, onClearCallouts, pluginValues,
 }: {
   player?: PlayerData;
   updater: GameUpdaterState;
@@ -876,6 +877,7 @@ export function HomeTab({
   onChangeDefaultServer: (idx: string) => void;
   serverPingRollup?: { p50: number; p95: number; jitter: number; count: number } | null;
   onClearCallouts?: () => void;
+  pluginValues?: Record<string, any>;
 }) {
   const showCharacter = plugins.find((p) => p.id === "character-tracker")?.enabled ?? true;
   const showAccounts = plugins.find((p) => p.id === "account-manager")?.enabled ?? true;
@@ -884,6 +886,9 @@ export function HomeTab({
   const showPortals = plugins.find((p) => p.id === "portal-tools")?.enabled ?? false;
   const showRealmDeck = plugins.find((p) => p.id === "connect-tools")?.enabled ?? true;
   const showMarket = plugins.find((p) => p.id === "trade-guard")?.enabled ?? true;
+  const questPluginOn = plugins.find((p) => p.id === "quest-tracker")?.enabled ?? true;
+  const showMissionTracker = questPluginOn && (pluginValues?.["quest-tracker._ui_questShowCard"] ?? true);
+  const questAutoTrack = questPluginOn && (pluginValues?.["quest-tracker._ui_questAutoTrack"] ?? true);
   const showNotifs = showCharacter || showCallouts || showPortals || (plugins.find((p) => p.id === "auto-loot")?.enabled ?? false);
   const favPlugins = plugins.filter((p) => favorites.has(p.id));
   const [accountSearch, setAccountSearch] = useState("");
@@ -1352,6 +1357,8 @@ export function HomeTab({
               </div>
             </div>
           )}
+
+          <MissionTrackerCard playerMap={player?.map} visible={showMissionTracker} autoTrack={questAutoTrack} />
 
           {showMarket && marketDeals.length > 0 && (
             <div className="card">
@@ -4811,7 +4818,7 @@ export default function App() {
       followEntityActive: "follow",
       tileIndicatorEnabled: "tile-indicator",
       _ui_bigLootBags: "big-loot-bags",
-      _ui_bigPortals: "big-portals",
+      _ui_bigPortals: "portal-tools",
       _ui_suppressPlayerHit: "hitless",
       _ui_autoReconnectOnNexus: "auto-recon",
       endgameOverlay: "endgame-callouts",
@@ -5267,6 +5274,7 @@ export default function App() {
                   count: serverPings[defaultServerKey].samples.length,
                 } : null}
                 onClearCallouts={() => setCallouts([])}
+                pluginValues={pluginValues}
               />
             )}
             {tab === "plugins" && (

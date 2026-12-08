@@ -241,8 +241,8 @@ export function resolveScriptCapabilities(scriptId: string, scriptName: string, 
     };
   }
 
-  // 4a. Nexus Dungeon Farmer (nexus-dungeon-farmer/index.mjs)
-  if (hay.includes("nexus") && hay.includes("dungeon")) {
+  // 4a. Nexus Dungeon Farmer / Battlepass Farmer
+  if (hay.includes("battlepass") || (hay.includes("nexus") && hay.includes("dungeon"))) {
     return {
       supportsEquipment: false,
       supportsRunOrder: false,
