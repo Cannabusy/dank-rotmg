@@ -28,15 +28,31 @@
           {
             "title": "Portal Selection & Group Follow",
             "fields": [
-              { "key": "targetPortals", "label": "Target portals CSV or 'all'", "type": "text", "defaultValue": "all" },
+              { "key": "filterMode", "label": "Dungeon filter mode", "type": "select", "defaultValue": "All Dungeons", "options": ["All Dungeons", "Selected Toggles Only"] },
+              { "key": "targetPortals", "label": "Extra target portals CSV or 'all'", "type": "text", "defaultValue": "all" },
               { "key": "ignoreRealmPortals", "label": "Skip Realm portals (Nexus keys only)", "type": "checkbox", "defaultValue": true },
-              { "key": "portalMinPlayers", "label": "Min nearby players at portal", "type": "number", "defaultValue": 1, "min": 0, "max": 85 },
+              { "key": "portalMinPlayers", "label": "Min nearby players at portal", "type": "number", "defaultValue": 0, "min": 0, "max": 85 },
               { "key": "followGroupInDungeon", "label": "Follow group after looting", "type": "checkbox", "defaultValue": true },
               { "key": "followLeaderIgn", "label": "Preferred Leader IGN (optional)", "type": "text", "defaultValue": "" },
               { "key": "chainStrategy", "label": "Branching portal choice", "type": "select", "defaultValue": "Follow Group", "options": ["Follow Group", "Void > Cult", "Cult > Void", "Closest Portal"] },
               { "key": "returnToCenterInNexus", "label": "Anchor Nexus wait position", "type": "checkbox", "defaultValue": true },
               { "key": "enforceSafeWalk", "label": "Enforce A* SafeWalk", "type": "checkbox", "defaultValue": true },
               { "key": "allowNexusLoop", "label": "Continuous Nexus-Dungeon loop", "type": "checkbox", "defaultValue": true }
+            ]
+          },
+          {
+            "title": "Dungeon Target Toggles (when Selected Toggles Only)",
+            "fields": [
+              { "key": "dg_o3", "label": "Oryx's Sanctuary / Wine Cellar", "type": "checkbox", "defaultValue": true },
+              { "key": "dg_shatters", "label": "The Shatters", "type": "checkbox", "defaultValue": true },
+              { "key": "dg_halls", "label": "Lost Halls / Void / Cultist", "type": "checkbox", "defaultValue": true },
+              { "key": "dg_moonlight", "label": "Moonlight Village", "type": "checkbox", "defaultValue": true },
+              { "key": "dg_cavern", "label": "Fungal / Crystal Cavern", "type": "checkbox", "defaultValue": true },
+              { "key": "dg_nest", "label": "The Nest", "type": "checkbox", "defaultValue": true },
+              { "key": "dg_kogbold", "label": "Kogbold Steamworks", "type": "checkbox", "defaultValue": true },
+              { "key": "dg_tomb_ot", "label": "Tomb / Ocean Trench", "type": "checkbox", "defaultValue": false },
+              { "key": "dg_godlands", "label": "Godlands (Sprite/Snake/UDL/Abyss/Sewers/Pup)", "type": "checkbox", "defaultValue": false },
+              { "key": "dg_event", "label": "Event / Primordial / Spectral / Reef", "type": "checkbox", "defaultValue": true }
             ]
           }
         ]

@@ -308,6 +308,7 @@ export default class BattlepassFarmer {
     if (Dank.world.isGuildHall()) return this.handleGuildHall();
     if (Dank.world.isVault()) return this.handleVault();
     if (Dank.world.inSafeZone()) {
+      this.resetCombatOverrides();
       Dank.ui.status(`In safe zone (${mapName})`);
       return 300;
     }
@@ -315,6 +316,7 @@ export default class BattlepassFarmer {
   }
 
   onStop() {
+    this.resetCombatOverrides();
     Dank.nav.stop();
     Dank.nav.stopFollow();
     Dank.ui.log("[battlepass] Battlepass Farmer stopped.");

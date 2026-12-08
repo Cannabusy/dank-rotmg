@@ -10,8 +10,13 @@ struct WeaponProfile {
     float   lifetimeMs  = 0.f;   // post-multiplier lifetime
     float   rangeTiles  = 15.f;  // effective range (placeholder until resolved)
     float   avgSpeedTps = 10.f;  // average speed tiles/sec, used for QuadraticIntercept
-    int32_t projId      = 0;     // projProps objectType id (for weapon-specific tweaks)
-    bool    isResolved  = false; // true once calibrated from real projProps data
+    int32_t projId       = 0;     // projProps objectType id (for weapon-specific tweaks)
+    bool    isResolved   = false; // true once calibrated from real projProps data
+    bool    isWavy       = false; // true for wavy/sine-oscillating shots
+    bool    isBoomerang  = false; // true for boomerang shots (reverse at half-life)
+    bool    isParametric = false; // true for parametric arc shots
+    float   amplitude    = 0.f;   // wave amplitude
+    float   frequency    = 0.f;   // wave frequency
 };
 
 namespace WeaponCalibrator {

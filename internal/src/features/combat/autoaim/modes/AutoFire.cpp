@@ -187,9 +187,7 @@ public:
     float RangeTiles() const
     {
         const WeaponProfile weapon = AutoAim::GetWeaponProfile();   // copy: the render thread refreshes it
-        float r = weapon.isResolved
-            ? (weapon.rangeTiles + 0.35f)
-            : std::min(TargetSelector::AutoAimSelectionRangeTiles(weapon, AutoAim::GetRangeLeadBias()), 9.5f);
+        float r = TargetSelector::AutoAimSelectionRangeTiles(weapon, AutoAim::GetRangeLeadBias());
         if (KillAura::IsEnabled()) {
             const float kaR = KillAura::GetEffectiveRangeTiles();
             if (kaR > r) r = kaR;
@@ -213,62 +211,15 @@ public:
         }
 
         const ULONGLONG nowMs = GetTickCount64();
-        const uint64_t lastSpawn = WeaponCalibrator::GetLastSpawnMs();
-        const float estPeriod = WeaponCalibrator::GetEstimatedPeriodMs();
-        const int32_t projId = AutoAim::GetWeaponProfile().projId;
-
         static ULONGLONG s_lastPullMs = 0;
-        static uint64_t  s_spawnAtLastPull = 0;
-        static uint32_t  s_dryPulls = 0;
-        static ULONGLONG s_dryExtraMs = 0;
-        static int32_t   s_lastProjId = 0;
-        static bool      s_lastBerserk = false;
-        static bool      s_lastDazed = false;
-
-        if (projId != 0 && s_lastProjId != 0 && projId != s_lastProjId) {
-            s_dryPulls = 0;
-            s_dryExtraMs = 0;
-            s_lastPullMs = 0;
-        }
-        s_lastProjId = projId;
-
-        if (lastSpawn > s_spawnAtLastPull) {
-            s_dryPulls = 0;
-            // Decay extra delay gradually instead of wiping to 0 so slower-ROF
-            // weapons stay calibrated and do not dry-pull (phantom animation).
-            s_dryExtraMs = (s_dryExtraMs >= 10ULL) ? (s_dryExtraMs - 10ULL) : 0ULL;
-        }
 
         const float dexPeriodMs = ReadDexCooldownMs(m_local, berserk, dazed);
-        float basePeriodMs = dexPeriodMs + 15.f;
-        if (estPeriod > 60.f && lastSpawn > 0) {
-            const float oldMul = (s_lastBerserk ? 1.25f : 1.0f) * (s_lastDazed ? 0.5f : 1.0f);
-            const float newMul = (berserk ? 1.25f : 1.0f) * (dazed ? 0.5f : 1.0f);
-            const float adjustedEst = (oldMul > 0.f && newMul > 0.f && (berserk != s_lastBerserk || dazed != s_lastDazed))
-                ? (estPeriod * (oldMul / newMul))
-                : estPeriod;
-            basePeriodMs = (std::max)(adjustedEst, dexPeriodMs * 0.85f);
-        }
-
-        const ULONGLONG periodMs = (std::max<ULONGLONG>)(65ULL, static_cast<ULONGLONG>(std::ceil(basePeriodMs))) + s_dryExtraMs;
-        if (lastSpawn > 0 && nowMs > lastSpawn && (nowMs - lastSpawn) < periodMs)
-            return true;
+        const ULONGLONG periodMs = (std::max<ULONGLONG>)(60ULL, static_cast<ULONGLONG>(std::floor(dexPeriodMs * 0.85f)));
         if (s_lastPullMs > 0 && nowMs > s_lastPullMs && (nowMs - s_lastPullMs) < periodMs)
             return true;
 
         if (!ShootRuntime::CallShootWithAngle(m_local, AutoAim::ShotAngleTo(px, py, tx, ty))) return false;
-        const uint64_t spawnAfter = WeaponCalibrator::GetLastSpawnMs();
         s_lastPullMs = nowMs;
-        s_spawnAtLastPull = spawnAfter;
-        s_lastBerserk = berserk;
-        s_lastDazed = dazed;
-        if (spawnAfter <= lastSpawn) {
-            if (s_dryPulls < 10) ++s_dryPulls;
-            s_dryExtraMs = (std::min<ULONGLONG>)(320ULL, s_dryExtraMs + 30ULL);
-            return true;
-        }
-        s_dryPulls = 0;
-        s_dryExtraMs = (s_dryExtraMs >= 10ULL) ? (s_dryExtraMs - 10ULL) : 0ULL;
         s_scriptPulls.fetch_add(1, std::memory_order_relaxed);
         return true;
     }

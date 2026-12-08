@@ -1605,7 +1605,7 @@ fn resolve_scripts_dir(custom_dir: Option<String>) -> Result<PathBuf, String> {
     ];
     for (fname, content) in ndf_files {
         let p = ndf_dir.join(fname);
-        if !p.exists() {
+        if std::fs::read_to_string(&p).ok().as_deref() != Some(content) {
             let _ = std::fs::write(&p, content);
         }
     }
@@ -1618,7 +1618,7 @@ fn resolve_scripts_dir(custom_dir: Option<String>) -> Result<PathBuf, String> {
     ];
     for (fname, content) in bpf_files {
         let p = bpf_dir.join(fname);
-        if !p.exists() {
+        if std::fs::read_to_string(&p).ok().as_deref() != Some(content) {
             let _ = std::fs::write(&p, content);
         }
     }
@@ -2272,10 +2272,55 @@ fn main() {
             {
                 let win_handle = handle.clone();
                 std::thread::spawn(move || {
+                    use windows_sys::Win32::Foundation::POINT;
                     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+                    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
                     let mut was_down = false;
+                    let mut last_input_mask: u8 = 0;
+                    let mut last_sample_at = std::time::Instant::now();
                     loop {
                         std::thread::sleep(std::time::Duration::from_millis(40));
+                        if behavior_profile::RECORD_BEHAVIOR.load(std::sync::atomic::Ordering::Relaxed) {
+                            let vks: [(i32, &str); 7] = [
+                                (0x57, "W"), (0x41, "A"), (0x53, "S"), (0x44, "D"),
+                                (0x20, "SPACE"), (0x01, "LMB"), (0x02, "RMB"),
+                            ];
+                            let mut mask: u8 = 0;
+                            let mut active: Vec<&str> = Vec::new();
+                            for (bit, (kv, lbl)) in vks.iter().enumerate() {
+                                if unsafe { (GetAsyncKeyState(*kv) as u16 & 0x8000) != 0 } {
+                                    mask |= 1u8 << bit;
+                                    active.push(lbl);
+                                }
+                            }
+                            if (mask != 0 && mask != last_input_mask)
+                                || (mask != 0 && last_sample_at.elapsed().as_millis() >= 250)
+                            {
+                                last_sample_at = std::time::Instant::now();
+                                let mut pt = POINT { x: 0, y: 0 };
+                                unsafe { GetCursorPos(&mut pt); }
+                                if let Some(st) = win_handle.try_state::<AppState>() {
+                                    let p_opt = st.inner.lock().unwrap().proxy_player.clone();
+                                    if let Some(p) = p_opt {
+                                        behavior_profile::record_event(
+                                            "USER_INPUT",
+                                            &format!("inputs={} cursor=({},{})", active.join("+"), pt.x, pt.y),
+                                            behavior_profile::BehaviorContext {
+                                                map: p.map_name,
+                                                class_name: p.class_name,
+                                                hp: p.hp,
+                                                max_hp: p.max_hp,
+                                                mp: p.mp,
+                                                max_mp: p.max_mp,
+                                                committed_dmg: packet_parser::PREDICTED_INCOMING_DMG.load(std::sync::atomic::Ordering::Relaxed),
+                                                effects: p.effects,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            last_input_mask = mask;
+                        }
                         let vk = WINDOW_TOGGLE_VK.load(std::sync::atomic::Ordering::Relaxed);
                         if vk <= 0 {
                             was_down = false;

@@ -702,6 +702,19 @@ void TraceLane(LaneThreat& lane, const WorldProjectile& p, float elapsedMs, floa
     if (LaneFromCachedPath(lane, p, elapsedMs, laneCap))            { clamped = ClampLaneToAnchor(lane, span); src = "cache"; }
     else if (LaneFromFreshTrace(lane, p, elapsedMs, laneCap))       { clamped = ClampLaneToAnchor(lane, span); src = "fresh"; }
     else if (LaneFromStraightExtrapolation(lane, p, elapsedMs, laneCap)) { clamped = ClampLaneToAnchor(lane, span); src = "straight"; }
+    if (src && lane.pointCount >= 2) {
+        // Wall occlusion: truncate predicted projectile lanes at solid full-occupied walls
+        // so Auto-Dodge never dodges shots blocked on the other side of a wall.
+        for (int i = 1; i < lane.pointCount; ++i) {
+            const int tx = static_cast<int>(std::floor(lane.points[i].x));
+            const int ty = static_cast<int>(std::floor(lane.points[i].y));
+            if (WorldTAB::IsTileFullOccupied(tx, ty)) {
+                lane.pointCount = i;
+                lane.tailAtShotEnd = true;
+                break;
+            }
+        }
+    }
     if (src) SetInstantSpan(lane, laneCap);
     if (src) {
         // VERIFIED constant motion (see UDodgeLaneMotion.h). Only a lane whose

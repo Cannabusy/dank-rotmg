@@ -103,15 +103,15 @@ static void ComputeSmartLeadTarget(float playerX, float playerY,
     const float vxTps = rawVx * clampScale;
     const float vyTps = rawVy * clampScale;
     const float spd = (weapon.avgSpeedTps > 0.1f) ? weapon.avgSpeedTps : 12.f;
-    const float weaponMaxLead = (weapon.lifetimeMs > 0.f) ? (weapon.lifetimeMs / 1000.f) : 1.35f;
-    const float confLeadCap = 0.22f + 0.88f * conf;
+    const float weaponMaxLead = (weapon.lifetimeMs > 0.f) ? (weapon.lifetimeMs / 1000.f) : 1.45f;
+    const float confLeadCap = 0.45f + 0.90f * conf;
     const float maxLead = (std::min)(weaponMaxLead, confLeadCap);
     float predX = ex, predY = ey;
     const float t = AimMath::QuadraticIntercept(playerX, playerY, ex, ey, vxTps, vyTps, spd, predX, predY, maxLead);
     if (t > 0.f) {
-        // Apply clean intercept up to ~0.40s (weighted by direction confidence) and softly compress long tails.
-        const float rawDamp = (t <= 0.40f) ? 1.f : (0.40f + (t - 0.40f) * 0.65f) / t;
-        const float damp = rawDamp * (0.35f + 0.65f * conf);
+        // Full intercept up to ~0.65s so moving targets are not under-led, with gentle tail compression beyond.
+        const float rawDamp = (t <= 0.65f) ? 1.f : (0.65f + (t - 0.65f) * 0.85f) / t;
+        const float damp = rawDamp * (0.60f + 0.40f * conf);
         outX = ex + (predX - ex) * damp;
         outY = ey + (predY - ey) * damp;
     } else {

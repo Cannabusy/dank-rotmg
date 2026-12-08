@@ -34,8 +34,54 @@ fn unknown_packets_path() -> Option<PathBuf> {
     Some(dankrealm_dir()?.join("unknown_packets.log"))
 }
 
-/// Initialize the background log writer thread (truncates previous log on startup).
+/// Clean up old session log files and diagnostic dumps on startup so each session starts fresh.
+fn cleanup_old_logs() {
+    let clean_dir = |dir: &std::path::Path| {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                let is_log = name.ends_with(".log");
+                let is_diag = name.starts_with("dankrealm_diag_") && name.ends_with(".txt");
+                if is_log || is_diag {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+        }
+    };
+
+    if let Some(dir) = dankrealm_dir() {
+        clean_dir(&dir);
+        let corpus_dir = dir.join("behavior_corpus");
+        if let Ok(entries) = fs::read_dir(&corpus_dir) {
+            let mut files: Vec<_> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("jsonl"))
+                .collect();
+            files.sort();
+            // Keep at most the 3 most recent corpus files, delete older ones
+            if files.len() > 3 {
+                for old in &files[..files.len() - 3] {
+                    let _ = fs::remove_file(old);
+                }
+            }
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let local_dir = PathBuf::from(local).join("DankRealm");
+        if local_dir.is_dir() {
+            clean_dir(&local_dir);
+        }
+    }
+}
+
+/// Initialize the background log writer thread (cleans old session logs on startup).
 pub fn init() {
+    cleanup_old_logs();
     if let Some(upath) = unknown_packets_path() {
         let _ = fs::write(&upath, "=== DankRealm Unknown Packets (R&D Session Log) ===\n");
     }
@@ -48,16 +94,31 @@ pub fn init() {
         let Some(path) = log_file_path() else { return };
         let Ok(file) = File::create(&path) else { return };
         let mut writer = BufWriter::new(file);
+        let mut bytes_written: usize = 0;
+        const MAX_LOG_BYTES: usize = 15 * 1024 * 1024;
         let _ = writeln!(writer, "=== DankRealm diagnostic log started ===");
         let _ = writer.flush();
 
         while let Ok(line) = rx.recv() {
+            bytes_written += line.len() + 1;
             let _ = writeln!(writer, "{line}");
             // Drain any additional queued lines before flushing.
             while let Ok(more) = rx.try_recv() {
+                bytes_written += more.len() + 1;
                 let _ = writeln!(writer, "{more}");
             }
             let _ = writer.flush();
+            if bytes_written >= MAX_LOG_BYTES {
+                drop(writer);
+                let prev = path.with_file_name("dankrealm.prev.log");
+                let _ = fs::remove_file(&prev);
+                let _ = fs::rename(&path, &prev);
+                let Ok(next_file) = File::create(&path) else { return };
+                writer = BufWriter::new(next_file);
+                bytes_written = 0;
+                let _ = writeln!(writer, "=== DankRealm diagnostic log rotated (previous -> dankrealm.prev.log) ===");
+                let _ = writer.flush();
+            }
         }
     });
 }

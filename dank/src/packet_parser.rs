@@ -2850,12 +2850,21 @@ impl ProxySession {
             }
         }
 
+        // Equipment-aware classification so healing, speed/rush, and boss-DPS abilities behave intelligently
+        let abil_name = item_name_by_id(item_id).to_ascii_lowercase();
+        let is_heal_equip = abil_name.contains("tome") || abil_name.contains("puri") || abil_name.contains("prot")
+            || abil_name.contains("seal") || abil_name.contains("skull") || abil_name.contains("fungal");
+        let is_speed_equip = self.player.object_type == 806 || abil_name.contains("star") || abil_name.contains("shuriken")
+            || abil_name.contains("snake eye") || abil_name.contains("swift") || abil_name.contains("cloak")
+            || (self.player.object_type == 797 && !abil_name.contains("juggernaut"));
+
         // Resolve class preset: 0=Auto, 1=Healer, 2=Self-Buff, 3=Targeted DPS, 4=Wizard (Spell-Bomb), 5=Mystic (Orb)
         let preset = match self.plugin_config.auto_ability_class_preset {
             1..=5 => self.plugin_config.auto_ability_class_preset,
             _ => match self.player.object_type {
                 784 | 799 | 801 => 1, // Priest (784), Paladin (799), Necromancer (801)
                 768 | 796 | 797 | 806 | 818 => 2, // Rogue (768), Bard (796), Warrior (797), Ninja (806), Kensei (818)
+                _ if is_heal_equip => 1,
                 _ => 3, // Targeted DPS / Debuff
             },
         };
@@ -2883,13 +2892,16 @@ impl ProxySession {
                 }
                 ((ent.hp * 100) / ent.max_hp) < self.plugin_config.auto_ability_min_heal_hp_pct
             });
-            if hp_pct < self.plugin_config.auto_ability_min_heal_hp_pct || ally_needs_heal {
+            let hurt_or_threatened = hp_pct < self.plugin_config.auto_ability_min_heal_hp_pct
+                || ally_needs_heal
+                || (pred_dmg > 0 && hp_pct < 85);
+            if hurt_or_threatened {
                 // Necromancer (801) needs an enemy target to lifesteal; Priest/Paladin cast at self
                 if self.player.object_type != 801 {
                     self.last_ability_at = Some(now);
                     self.last_ability_cast = Some((self.player.mp, item_id, now));
-                    crate::dlog!("[auto-ability] heal cast item={} mp={}/{} hp={}/{} ally={}",
-                        item_id, self.player.mp, self.player.max_mp, self.player.hp, self.player.max_hp, ally_needs_heal);
+                    crate::dlog!("[auto-ability] heal cast item={} ({}) mp={}/{} hp={}/{} ally={}",
+                        item_id, abil_name, self.player.mp, self.player.max_mp, self.player.hp, self.player.max_hp, ally_needs_heal);
                     events.push(ParsedEvent::UseAbility(UseAbilityRequest {
                         slot: 1,
                         item_id,
@@ -2901,43 +2913,61 @@ impl ProxySession {
             } else if self.player.object_type == 784 {
                 return;
             } else if self.player.object_type == 799 {
-                // Paladin: refresh Damaging/Healing buff at self if expired
+                // Paladin: refresh Damaging/Healing DPS buff during combat if expired
                 if self.plugin_config.auto_ability_buff_refresh
                     && (self.player.effects & (EFF_DAMAGING | EFF_HEALING)) == (EFF_DAMAGING | EFF_HEALING)
                 {
                     return;
                 }
+                let enemy_nearby = self.entities.values().any(|ent| {
+                    !ent.is_player && ent.hp > 0 && ent.max_hp > 0 && !is_bag_type(ent.object_type)
+                        && ((ent.x - px).powi(2) + (ent.y - py).powi(2)) <= 100.0
+                });
+                if !enemy_nearby {
+                    return;
+                }
+                self.last_ability_at = Some(now);
+                self.last_ability_cast = Some((self.player.mp, item_id, now));
+                events.push(ParsedEvent::UseAbility(UseAbilityRequest {
+                    slot: 1,
+                    item_id,
+                    x: px,
+                    y: py,
+                }));
+                return;
             }
         } else if preset == 2 {
-            // Self-Buff classes (Warrior, Rogue, Bard, Ninja, Kensei): respect buff-duration tracking
+            // Self-Buff classes (Warrior, Rogue, Bard, Ninja, Kensei):
+            // 1) Passive speed-buff while rushing/moving when Speedy/Invisible is off
+            // 2) Boss/combat DPS buff when enemy is in range
+            let speed_active = (self.player.effects & (EFF_NINJA_SPEEDY | EFF_SPEEDY | EFF_INVISIBLE)) != 0;
             if self.plugin_config.auto_ability_buff_refresh {
                 match self.player.object_type {
                     768 if (self.player.effects & EFF_INVISIBLE) != 0 => return,
-                    797 if (self.player.effects & EFF_BERSERK) != 0 => return,
+                    797 if (self.player.effects & (EFF_BERSERK | EFF_SPEEDY)) == (EFF_BERSERK | EFF_SPEEDY) => return,
                     806 if (self.player.effects & (EFF_NINJA_SPEEDY | EFF_SPEEDY)) != 0 => return,
                     _ => {}
                 }
             }
-            if self.plugin_config.auto_ability_self_needs_target {
-                let has_target = self.entities.values().any(|ent| {
-                    if ent.is_player || ent.hp <= 0 || ent.max_hp <= 0 || is_bag_type(ent.object_type) {
-                        return false;
-                    }
-                    if self.plugin_config.auto_ability_ignore_cubes && is_cube_entity(ent.object_type, &ent.name) {
-                        return false;
-                    }
-                    let dx = ent.x - px;
-                    let dy = ent.y - py;
-                    dx * dx + dy * dy <= 110.0
-                });
-                if !has_target {
-                    return;
+            let has_target = self.entities.values().any(|ent| {
+                if ent.is_player || ent.hp <= 0 || ent.max_hp <= 0 || is_bag_type(ent.object_type) {
+                    return false;
                 }
+                if self.plugin_config.auto_ability_ignore_cubes && is_cube_entity(ent.object_type, &ent.name) {
+                    return false;
+                }
+                let dx = ent.x - px;
+                let dy = ent.y - py;
+                dx * dx + dy * dy <= 110.0
+            });
+            let passive_speed_ok = is_speed_equip && !speed_active && hp_pct >= 50 && mp_left_pct >= (min_mp_pct + 10).min(95);
+            if self.plugin_config.auto_ability_self_needs_target && !has_target && !passive_speed_ok {
+                return;
             }
             self.last_ability_at = Some(now);
             self.last_ability_cast = Some((self.player.mp, item_id, now));
-            crate::dlog!("[auto-ability] self-buff cast class={} item={} mp={}/{} effects=0x{:08X}",
-                self.player.object_type, item_id, self.player.mp, self.player.max_mp, self.player.effects);
+            crate::dlog!("[auto-ability] self-buff cast class={} item={} ({}) speed_ok={} target={} mp={}/{}",
+                self.player.object_type, item_id, abil_name, passive_speed_ok, has_target, self.player.mp, self.player.max_mp);
             events.push(ParsedEvent::UseAbility(UseAbilityRequest {
                 slot: 1,
                 item_id,

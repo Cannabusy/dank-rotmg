@@ -53,9 +53,19 @@ static void Recalculate(void* local)
         Game::ProjProps props(pp);
 
         const bool isParam      = props.IsParametric();
+        const bool isWavy       = props.IsWavy();
+        const bool isBoomerang  = Mem::ReadOr<bool>(pp, RuntimeOffsets::PP_IsBoomerang, false);
+        const float amp         = Mem::ReadOr<float>(pp, RuntimeOffsets::PP_Amplitude, 0.f);
+        const float freq        = Mem::ReadOr<float>(pp, RuntimeOffsets::PP_Frequency, 0.f);
         const int32_t rawSpeedI = props.Speed();
         const float rawLife     = props.Lifetime();
         const float mag         = props.Magnitude();
+
+        s_profile.isWavy       = isWavy;
+        s_profile.isBoomerang  = isBoomerang;
+        s_profile.isParametric = isParam;
+        s_profile.amplitude    = (std::isfinite(amp) && amp >= 0.f && amp < 20.f) ? amp : 0.f;
+        s_profile.frequency    = (std::isfinite(freq) && freq >= 0.f && freq < 50.f) ? freq : 0.f;
 
         // Check parametric FIRST — swords/daggers/other fixed-arc weapons store
         // PP_Speed = 0 (unused), which would fail the speed validation below.
@@ -84,6 +94,8 @@ static void Recalculate(void* local)
         float rangeTiles = AimMath::IntegratedProjectileDistance(
             reinterpret_cast<uint8_t*>(pp), lifetimeMs, speedMul, rawSpeed);
         if (!(rangeTiles > 0.f) || !std::isfinite(rangeTiles)) return;
+        if (isBoomerang)
+            rangeTiles *= 0.5f;
         if (rangeMul >= 0.5f && rangeMul <= 10.f)
             rangeTiles *= rangeMul;
 

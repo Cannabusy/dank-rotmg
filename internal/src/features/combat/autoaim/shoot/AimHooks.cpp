@@ -54,11 +54,12 @@ static bool  s_installed = false;
 
 static float ApplyWeaponTweaks(float angle)
 {
-    const int32_t pid = WeaponCalibrator::GetProfile().projId;
+    const WeaponProfile& prof = WeaponCalibrator::GetProfile();
+    const int32_t pid = prof.projId;
     if (s_reverseCultStaff.load(std::memory_order_relaxed) && pid == kProjIdCultStaff)
         angle += 3.14159265f;
     if (s_offsetColossus.load(std::memory_order_relaxed) && pid == kProjIdColossusSlash)
-        angle += 0.f; // TODO: extract exact offset from Multitool DLL
+        angle += 0.175f; // Colossus Sword curved arc compensation
     return angle;
 }
 

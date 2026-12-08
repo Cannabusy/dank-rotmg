@@ -30,9 +30,20 @@ export default class NexusDungeonFarmer {
   readConfig() {
     const g = (k, d) => Dank.config.get(k, d);
     return {
+      filterMode: g("filterMode", "All Dungeons"),
+      dg_o3: g("dg_o3", true),
+      dg_shatters: g("dg_shatters", true),
+      dg_halls: g("dg_halls", true),
+      dg_moonlight: g("dg_moonlight", true),
+      dg_cavern: g("dg_cavern", true),
+      dg_nest: g("dg_nest", true),
+      dg_kogbold: g("dg_kogbold", true),
+      dg_tomb_ot: g("dg_tomb_ot", false),
+      dg_godlands: g("dg_godlands", false),
+      dg_event: g("dg_event", true),
       targetPortals: g("targetPortals", "all"),
       ignoreRealmPortals: g("ignoreRealmPortals", true),
-      portalMinPlayers: Number(g("portalMinPlayers", 1)),
+      portalMinPlayers: Number(g("portalMinPlayers", 0)),
       followGroupInDungeon: g("followGroupInDungeon", true),
       followLeaderIgn: g("followLeaderIgn", ""),
       chainStrategy: g("chainStrategy", "Follow Group"),

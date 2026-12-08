@@ -47,9 +47,31 @@ function isRealmPortal(name) {
   return lower.includes("realm of the mad god") || lower.startsWith("realm portal") || /\brealm\b/.test(lower);
 }
 
+const TOGGLE_KEYWORDS = {
+  dg_o3: ["oryx's sanctuary", "sanctuary", "wine cellar"],
+  dg_shatters: ["shatters"],
+  dg_halls: ["lost halls", "the void", "cultist"],
+  dg_moonlight: ["moonlight"],
+  dg_cavern: ["fungal", "crystal cavern"],
+  dg_nest: ["nest"],
+  dg_kogbold: ["kogbold"],
+  dg_tomb_ot: ["tomb of the ancients", "ocean trench"],
+  dg_godlands: ["sprite world", "snake pit", "undead lair", "abyss of demons", "toxic sewers", "puppet", "mad lab", "cursed library", "magic woods"],
+  dg_event: ["primordial", "spectral", "cnidarian", "reef", "jotunn", "santa"],
+};
+
 function selectNexusPortal(portals, cfg) {
   const filters = parseFilterTokens(cfg.targetPortals);
-  const minPlayers = Math.max(0, Number(cfg.portalMinPlayers ?? 1));
+  const toggleOnly = String(cfg.filterMode || "All Dungeons") === "Selected Toggles Only";
+  const toggleTokens = [];
+  if (toggleOnly) {
+    for (const [k, kws] of Object.entries(TOGGLE_KEYWORDS)) {
+      if (cfg[k]) toggleTokens.push(...kws);
+    }
+    for (const f of filters) toggleTokens.push(f);
+  }
+  const activeTokens = toggleOnly ? toggleTokens : filters;
+  const minPlayers = Math.max(0, Number(cfg.portalMinPlayers ?? 0));
   const ignoreRealm = cfg.ignoreRealmPortals !== false;
 
   const eligible = portals.filter((p) => {
@@ -57,9 +79,10 @@ function selectNexusPortal(portals, cfg) {
     if (!name || isServicePortal(name)) return false;
     if (ignoreRealm && isRealmPortal(name)) return false;
     if ((p.playerCount ?? 0) < minPlayers) return false;
-    if (filters.length > 0) {
+    if (toggleOnly && activeTokens.length === 0) return false;
+    if (activeTokens.length > 0) {
       const lower = name.toLowerCase();
-      if (!filters.some((f) => lower.includes(f))) return false;
+      if (!activeTokens.some((f) => lower.includes(f))) return false;
     }
     return true;
   });

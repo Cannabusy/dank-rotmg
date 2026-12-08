@@ -295,11 +295,10 @@ float ScoreCand(const Cand& c, Vec2 player, const Goal& goal,
     // Tight-weave preference: a threaded (arrival-clear, in-gap) candidate is
     // rewarded so we hold the pattern instead of fleeing to open space. Safe by
     // construction — only arrival-clear candidates carry threaded=true.
-    // Tight pellet-gap weaving is an aggressive locked-fight stance. With no
-    // boss lock, prefer the durability gradient instead so a shotgun fan drives
-    // toward genuinely open space rather than rewarding a narrow gap merely for
-    // being threadable at the predicted instant.
-    if (c.threaded && goal.fromLock) score += kSolveWeaveW;
+    // Tight pellet-gap weaving is an aggressive locked-fight stance; boost it for
+    // close-range melee weapons (<= 4.8t) so Knight/Warrior weave rather than flee.
+    const bool isMelee = goal.fromLock && goal.maxRange > 0.f && goal.maxRange <= 4.8f;
+    if (c.threaded && goal.fromLock) score += isMelee ? (kSolveWeaveW * 1.45f) : kSolveWeaveW;
 
     // TEMPORAL DURABILITY GRADIENT (kSolveDurableW). The one term that knows about
     // the FUTURE of the safe set: prefer the cell that stays clear longer. It is a
@@ -314,14 +313,18 @@ float ScoreCand(const Cand& c, Vec2 player, const Goal& goal,
     score += kSolveDurableW * c.dur;
 
     // Stay in shooting range: penalize a dodge point that sits OUTSIDE the boss
-    // weapon range, so we dodge inward/laterally and keep our range instead of
-    // fleeing outward. Only when locked (goal.fromLock) with a real range.
+    // weapon range, and for long-range classes (>6.5t) gently prefer outer kiting range (~78%).
     if (goal.fromLock && goal.maxRange > 0.f) {
         const float distToBoss = Len(Sub(c.pos, goal.lockPos));
         const float over = distToBoss - goal.maxRange;
         if (over > 0.f)
             score -= kSolveOutRangeW * over            // linear base (unchanged slope near the edge)
                    + kSolveOutRangeQuadW * over * over; // super-linear far-drift penalty
+        if (goal.maxRange > 6.5f) {
+            const float idealDist = goal.maxRange * 0.78f;
+            if (distToBoss < idealDist)
+                score -= 0.18f * (idealDist - distToBoss);
+        }
     }
 
     // Never fight point-blank: penalize a dodge point INSIDE the inner-standoff
@@ -1058,7 +1061,7 @@ void Solve(const MapInput& in, float moveBudgetTiles, const Goal& goal,
                                                                   cands[i].pos, kUDwellMs)
                             + (endHazard ? 120.f : 0.f);
         const float open = LocalOpenness(in, cands[i].pos);
-        float val = cands[i].clr - candDmg * 0.05f + (open - standOpen) * 2.6f;
+        float val = cands[i].clr - candDmg * 0.14f + (open - standOpen) * 2.6f;
         if (endHazard) val -= 50.f;
         if (cands[i].tileFactor < 0.99f)
             val -= kSolveSlowTileW * (1.f - cands[i].tileFactor);
@@ -1094,7 +1097,7 @@ void Solve(const MapInput& in, float moveBudgetTiles, const Goal& goal,
         float bestRescue = -kHugeClearance;
         for (int k = 0; k < fbCount; ++k) {
             if (fbCands[k].moveDist <= 1e-3f) continue;
-            const float score = fbCands[k].safeTime * 0.04f - fbDmg[k] * 0.06f + fbCands[k].val + fbOpen[k] * 2.0f;
+            const float score = fbCands[k].safeTime * 0.04f - fbDmg[k] * 0.14f + fbCands[k].val + fbOpen[k] * 2.0f;
             if (score > bestRescue) { bestRescue = score; pick = k; }
         }
     }
