@@ -1922,6 +1922,19 @@ fn process_server_events(
                 });
                 let _ = app.emit("realm-heroes-left", *count);
             }
+            ParsedEvent::MissionTreeJson(raw_json) => {
+                crate::dlog!("[mission-sync] S->C pkt 183 payload: {}", raw_json);
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_json) {
+                    let _ = app.emit("live-missions-update", &val);
+                }
+            }
+            ParsedEvent::QuestEntityDefeated { name, is_realm } => {
+                let _ = app.emit("quest-entity-defeated", serde_json::json!({
+                    "name": name,
+                    "isRealm": is_realm,
+                    "ts": chrono_or_unix_ms()
+                }));
+            }
             ParsedEvent::BehaviorSample { action, detail } => {
                 crate::behavior_profile::record_event(
                     action,

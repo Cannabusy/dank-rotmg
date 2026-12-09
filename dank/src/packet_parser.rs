@@ -703,6 +703,7 @@ const PKT_MAPINFO: u8 = 92;
 const PKT_CREATESUCCESS: u8 = 101;
 pub const PKT_ESCAPE: u8 = 105;
 const PKT_VAULT_CONTENT: u8 = 149;
+const PKT_MISSION_TREE: u8 = 183;
 const PKT_TRADEACCEPTED_S2C: u8 = 14;
 const PKT_TRADECHANGED: u8 = 28;
 const PKT_TRADEDONE: u8 = 34;
@@ -1153,6 +1154,13 @@ pub enum ParsedEvent {
     TradeEnded,
     /// C->S PONG frame observed for continuous EMA RTT estimation.
     PongSample,
+    /// S->C live Seasonal/Battlepass mission tree JSON (packet 183 / 0xB7).
+    MissionTreeJson(String),
+    /// Active quest or Realm event boss removed from map (covers other-player kills).
+    QuestEntityDefeated {
+        name: String,
+        is_realm: bool,
+    },
 }
 
 /// Upsert an integer stat in a stats list. Returns true if modified.
@@ -2125,6 +2133,25 @@ impl ProxySession {
                     events.push(ParsedEvent::PlayerUpdate(self.player.clone()));
                 }
             }
+            PKT_MISSION_TREE => {
+                if let Some(idx) = body.windows(2).position(|w| w == b"{\"") {
+                    let slice = if idx >= 2 {
+                        let len = u16::from_be_bytes([body[idx - 2], body[idx - 1]]) as usize;
+                        if len > 2 && idx + len <= body.len() {
+                            &body[idx..idx + len]
+                        } else {
+                            &body[idx..]
+                        }
+                    } else {
+                        &body[idx..]
+                    };
+                    if let Ok(json_str) = std::str::from_utf8(slice) {
+                        if serde_json::from_str::<serde_json::Value>(json_str).is_ok() {
+                            events.push(ParsedEvent::MissionTreeJson(json_str.to_string()));
+                        }
+                    }
+                }
+            }
             PKT_FAILURE => {
                 let mut r = PacketReader::new(body);
                 let err_id = if r.remaining() >= 4 { r.read_i32() } else { -1 };
@@ -2428,7 +2455,20 @@ impl ProxySession {
         let drop_count = r.read_compressed_int().clamp(0, 5_000);
         for _ in 0..drop_count {
             let dropped_id = r.read_compressed_int();
-            self.entities.remove(&dropped_id);
+            if let Some(removed) = self.entities.remove(&dropped_id) {
+                if !self.in_safe_zone
+                    && !removed.is_player
+                    && !removed.is_pet
+                    && !removed.is_portal
+                    && !removed.name.is_empty()
+                    && (self.quest_object_id == Some(dropped_id) || removed.max_hp >= 15_000)
+                {
+                    events.push(ParsedEvent::QuestEntityDefeated {
+                        name: removed.name,
+                        is_realm: self.player.map_name.to_ascii_lowercase().contains("realm"),
+                    });
+                }
+            }
         }
 
         if self.player.map_name.eq_ignore_ascii_case("Vault") {

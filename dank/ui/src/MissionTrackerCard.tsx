@@ -20,6 +20,39 @@ const STORAGE_KEY = "dank_mission_tracker_v1";
 
 const DEFAULT_MISSIONS: MissionEntry[] = [
   {
+    id: "s32-first-snowfall",
+    title: "The First Snowfall (Adept Encounters)",
+    branch: "Normal",
+    repeatable: false,
+    matchKeyword: "adept|ent|lich|ghost king|cyclops|oasis|phoenix|red demon|kage|skull shrine|cube god|pentaract|lord of the lost lands|hermit|sphinx|ghost ship|rock dragon|avatar|jotunn|krampus",
+    progress: 0,
+    target: 3,
+    reward: "1500 BXP",
+    claimedAtMs: null,
+  },
+  {
+    id: "s32-winters-warnings",
+    title: "Winter's Warnings (Veteran Encounters)",
+    branch: "Seasonal",
+    repeatable: false,
+    matchKeyword: "veteran|avatar|killer bee|lost sentry|garnet|jade|crystal|bicentennial|hermit|sphinx|lord of the lost lands|cube god|skull shrine|pentaract|ghost ship|rock dragon",
+    progress: 0,
+    target: 1,
+    reward: "1500 BXP",
+    claimedAtMs: null,
+  },
+  {
+    id: "s32-forbidden-snowfall",
+    title: "The Forbidden Snowfall (Lost Halls)",
+    branch: "Seasonal",
+    repeatable: true,
+    matchKeyword: "lost halls|marble colossus|malus|cultist",
+    progress: 0,
+    target: 3,
+    reward: "4500 BXP (Repeatable)",
+    claimedAtMs: null,
+  },
+  {
     id: "s32-first-descent",
     title: "The First Descent into Frost (Sprite/Snake)",
     branch: "Crucible",
@@ -221,8 +254,68 @@ export function MissionTrackerCard({
         }),
       );
     });
+    const unlistenQuest = listen<{ name?: string; isRealm?: boolean }>("quest-entity-defeated", (ev) => {
+      const qName = (ev.payload?.name || "").trim();
+      if (!qName) return;
+      const now = Date.now();
+      if (qName === lastKillKey && now - lastKillAt < 1500) return;
+      lastKillKey = qName;
+      lastKillAt = now;
+      setMissions((prev) =>
+        prev.map((m) => {
+          if (m.claimedAtMs != null || m.progress >= m.target) return m;
+          if (!matchesKeyword(qName, m.matchKeyword) && !(ev.payload?.isRealm && matchesKeyword("adept|veteran|event", m.matchKeyword))) return m;
+          return { ...m, progress: Math.min(m.target, m.progress + 1) };
+        }),
+      );
+    });
+    const unlistenLiveMissions = listen<any>("live-missions-update", (ev) => {
+      const arr = Array.isArray(ev.payload?.array) ? ev.payload.array : Array.isArray(ev.payload) ? ev.payload : null;
+      if (!arr || arr.length === 0) return;
+      setMissions((prev) => {
+        const next = [...prev];
+        for (const item of arr) {
+          const title = String(item?.title || item?.name || "").trim();
+          if (!title) continue;
+          const id = `live-${String(item?.id || title)}`;
+          const rawBranch = String(item?.branch || item?.type || item?.category || "").toLowerCase();
+          const branch: MissionBranch = item?.crucible || rawBranch.includes("crucible")
+            ? "Crucible"
+            : item?.seasonal || rawBranch.includes("season")
+              ? "Seasonal"
+              : "Normal";
+          const progress = Number(item?.progress ?? item?.current ?? item?.completedCount ?? 0);
+          const target = Math.max(1, Number(item?.target ?? item?.goal ?? item?.total ?? item?.max ?? 1));
+          const claimed = Boolean(item?.claimed) ? Date.now() : null;
+          const idx = next.findIndex((m) => m.id === id || m.title.toLowerCase().includes(title.toLowerCase()));
+          if (idx >= 0) {
+            next[idx] = {
+              ...next[idx],
+              progress: Number.isFinite(progress) ? Math.max(next[idx].progress, progress) : next[idx].progress,
+              target: target > 1 ? target : next[idx].target,
+              claimedAtMs: claimed ?? next[idx].claimedAtMs,
+            };
+          } else {
+            next.unshift({
+              id,
+              title,
+              branch,
+              repeatable: Boolean(item?.repeatable),
+              matchKeyword: title.toLowerCase(),
+              progress: Number.isFinite(progress) ? progress : 0,
+              target,
+              reward: String(item?.reward || "Live Mission"),
+              claimedAtMs: claimed,
+            });
+          }
+        }
+        return next;
+      });
+    });
     return () => {
       unlisten.then((fn) => fn());
+      unlistenQuest.then((fn) => fn());
+      unlistenLiveMissions.then((fn) => fn());
     };
   }, [autoTrack]);
 
